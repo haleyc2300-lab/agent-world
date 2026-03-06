@@ -1,0 +1,94 @@
+"""
+Management command to start Agent World.
+Runs Django ASGI (Daphne) + MCP server + tick loop in one process.
+"""
+import asyncio
+import logging
+import os
+import sys
+import signal
+import threading
+
+from django.core.management.base import BaseCommand
+
+logger = logging.getLogger("agentworld")
+
+
+class Command(BaseCommand):
+    help = "Start Agent World (Django + MCP server + tick loop)"
+
+    def add_arguments(self, parser):
+        parser.add_argument("--port", type=int, default=8000, help="Django/WebSocket port")
+        parser.add_argument("--mcp-port", type=int, default=3001, help="MCP server port")
+
+    def handle(self, *args, **options):
+        port = options["port"]
+        mcp_port = options["mcp_port"]
+
+        logging.basicConfig(
+            level=logging.INFO,
+            format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
+        )
+
+        self.stdout.write(self.style.SUCCESS(
+            f"\n"
+            f"  Agent World Starting...\n"
+            f"  Web viewer:  http://localhost:{port}\n"
+            f"  MCP server:  http://localhost:{mcp_port}\n"
+            f"  MCP endpoint: http://localhost:{mcp_port}/mcp\n"
+        ))
+
+        # Initialize world engine
+        from world.engine import WorldEngine
+        engine = WorldEngine.get_instance()
+
+        # Set up broadcast callback for WebSocket
+        async def broadcast_to_viewers(state):
+            try:
+                from channels.layers import get_channel_layer
+                channel_layer = get_channel_layer()
+                if channel_layer:
+                    await channel_layer.group_send("world_viewers", {
+                        "type": "world.update",
+                        "data": state,
+                    })
+            except Exception as e:
+                logger.debug(f"Broadcast error: {e}")
+
+        engine.set_broadcast_callback(broadcast_to_viewers)
+
+        # Run MCP server + tick loop in a background thread
+        def run_async_services():
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+
+            loop.create_task(engine.run_tick_loop())
+
+            from mcp_server.server import create_app
+            mcp_app = create_app(host="0.0.0.0", port=mcp_port)
+
+            async def start_mcp():
+                logger.info(f"MCP server running on port {mcp_port}")
+                await mcp_app.run_streamable_http_async()
+
+            loop.run_until_complete(start_mcp())
+
+        mcp_thread = threading.Thread(target=run_async_services, daemon=True)
+        mcp_thread.start()
+
+        # Run Daphne on the main thread
+        from daphne.cli import CommandLineInterface
+
+        sys.argv = [
+            "daphne",
+            "-b", "0.0.0.0",
+            "-p", str(port),
+            "frontend_server.asgi:application",
+        ]
+
+        self.stdout.write(self.style.SUCCESS("  Agent World is running! Press Ctrl+C to stop.\n"))
+
+        try:
+            CommandLineInterface().run(sys.argv[1:])
+        except KeyboardInterrupt:
+            self.stdout.write("\nShutting down...")

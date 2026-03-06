@@ -1,0 +1,559 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Agent World - Smallville</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    background: #1a1a1a; color: #e0e0e0; display: flex; height: 100vh; overflow: hidden;
+  }
+  #main-area { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+  #game-container {
+    flex: 1; position: relative; overflow: hidden; background: #000;
+  }
+
+  #info-bar {
+    height: 36px; background: #222; border-top: 1px solid #444;
+    display: flex; align-items: center; padding: 0 16px; font-size: 13px; gap: 20px;
+  }
+  #info-bar .clock { color: #ffd700; font-weight: bold; }
+  #info-bar .status { margin-left: auto; }
+  .connected { color: #55efc4; }
+  .disconnected { color: #ff6b6b; }
+
+  #sidebar {
+    width: 320px; background: #1e1e1e; border-left: 1px solid #444;
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  .sidebar-section {
+    padding: 10px 12px; border-bottom: 1px solid #333;
+  }
+  .sidebar-section h3 {
+    font-size: 11px; text-transform: uppercase; letter-spacing: 1.5px;
+    color: #888; margin-bottom: 8px;
+  }
+
+  #agent-list { list-style: none; max-height: 220px; overflow-y: auto; }
+  #agent-list li {
+    padding: 6px 8px; margin-bottom: 3px; border-radius: 4px;
+    background: #2a2a2a; font-size: 12px; display: flex; align-items: center;
+    cursor: pointer; border: 1px solid transparent;
+  }
+  #agent-list li:hover { border-color: #555; background: #333; }
+  .agent-portrait {
+    width: 28px; height: 28px; margin-right: 8px; flex-shrink: 0;
+    image-rendering: pixelated; border: 1px solid #555; border-radius: 3px;
+    background: #333;
+  }
+  .agent-info { flex: 1; min-width: 0; }
+  .agent-name { color: #fff; font-weight: 600; display: block; }
+  .agent-action { font-size: 10px; color: #999; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .agent-zone { font-size: 10px; color: #666; text-align: right; max-width: 100px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  #event-feed {
+    flex: 1; overflow-y: auto; padding: 10px 12px; font-size: 11px; line-height: 1.7;
+  }
+  .event-item { padding: 2px 0; border-bottom: 1px solid rgba(255,255,255,0.05); }
+  .ev-msg { color: #74b9ff; }
+  .ev-emote { color: #fdcb6e; font-style: italic; }
+  .ev-move { color: #55efc4; }
+  .ev-type { color: #ff6b6b; font-weight: 600; }
+
+  #relationships { max-height: 130px; overflow-y: auto; font-size: 11px; }
+
+  ::-webkit-scrollbar { width: 5px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: #444; border-radius: 3px; }
+</style>
+</head>
+<body>
+
+<div id="main-area">
+  <div id="game-container"></div>
+  <div id="info-bar">
+    <span class="clock" id="clock">Day 1, 06:00</span>
+    <span>Arrow keys to move camera</span>
+    <span class="status" id="status"><span class="disconnected">Connecting...</span></span>
+  </div>
+</div>
+
+<div id="sidebar">
+  <div class="sidebar-section">
+    <h3>Agents</h3>
+    <ul id="agent-list"></ul>
+  </div>
+  <div class="sidebar-section">
+    <h3>Relationships</h3>
+    <div id="relationships"></div>
+  </div>
+  <div class="sidebar-section" style="flex:1; display:flex; flex-direction:column; overflow:hidden;">
+    <h3>Events</h3>
+    <div id="event-feed"></div>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/phaser@3.55.2/dist/phaser.js"></script>
+<script>
+// ============================================================
+// AGENT WORLD VIEWER - Phaser.js + Real Tiled Map
+// ============================================================
+
+const TILE_W = 32;
+const S = '/static/';
+const MAP_ASSETS = S + 'assets/the_ville/visuals/map_assets/';
+const CHAR_PATH = S + 'assets/characters/';
+
+// Character sprite pool
+const CHAR_SPRITES = [
+  'Isabella_Rodriguez', 'Klaus_Mueller', 'Maria_Lopez', 'Eddy_Lin',
+  'John_Lin', 'Sam_Moore', 'Hailey_Johnson', 'Tom_Moreno', 'Jane_Moreno',
+  'Jennifer_Moore', 'Abigail_Chen', 'Carmen_Ortiz', 'Francisco_Lopez',
+  'Latoya_Williams', 'Rajiv_Patel', 'Tamara_Taylor', 'Arthur_Burton',
+  'Ryan_Park', 'Adam_Smith', 'Carlos_Gomez', 'Mei_Lin', 'Wolfgang_Schulz',
+  'Ayesha_Khan', 'Giorgio_Rossi', 'Yuriko_Yamamoto'
+];
+
+// State
+let worldState = { clock: {day:1,hour:6,minute:0}, agents: [], recent_events: [] };
+let agentSprites = {};
+let spriteAssignIndex = 0;
+let agentSpriteAssign = {};
+let gameScene = null;
+let ws = null;
+let lastEvents = new Set();
+
+// ============================================================
+// PHASER SCENE
+// ============================================================
+class WorldScene extends Phaser.Scene {
+  constructor() { super({ key: 'WorldScene' }); }
+
+  preload() {
+    // Show loading progress
+    this.load.on('progress', (val) => {
+      console.log('Loading: ' + Math.round(val * 100) + '%');
+    });
+    this.load.on('loaderror', (file) => {
+      console.error('Failed to load:', file.src);
+    });
+
+    // --- Tilesets (exactly matching the Tiled JSON tileset names) ---
+    // CuteRPG tilesets
+    this.load.image("CuteRPG_Field_B",     MAP_ASSETS + "cute_rpg_word_VXAce/tilesets/CuteRPG_Field_B.png");
+    this.load.image("CuteRPG_Field_C",     MAP_ASSETS + "cute_rpg_word_VXAce/tilesets/CuteRPG_Field_C.png");
+    this.load.image("CuteRPG_Harbor_C",    MAP_ASSETS + "cute_rpg_word_VXAce/tilesets/CuteRPG_Harbor_C.png");
+    this.load.image("CuteRPG_Village_B",   MAP_ASSETS + "cute_rpg_word_VXAce/tilesets/CuteRPG_Village_B.png");
+    this.load.image("CuteRPG_Forest_B",    MAP_ASSETS + "cute_rpg_word_VXAce/tilesets/CuteRPG_Forest_B.png");
+    this.load.image("CuteRPG_Desert_C",    MAP_ASSETS + "cute_rpg_word_VXAce/tilesets/CuteRPG_Desert_C.png");
+    this.load.image("CuteRPG_Mountains_B", MAP_ASSETS + "cute_rpg_word_VXAce/tilesets/CuteRPG_Mountains_B.png");
+    this.load.image("CuteRPG_Desert_B",    MAP_ASSETS + "cute_rpg_word_VXAce/tilesets/CuteRPG_Desert_B.png");
+    this.load.image("CuteRPG_Forest_C",    MAP_ASSETS + "cute_rpg_word_VXAce/tilesets/CuteRPG_Forest_C.png");
+
+    // Room builder + interiors
+    this.load.image("walls",          MAP_ASSETS + "v1/Room_Builder_32x32.png");
+    this.load.image("interiors_pt1",  MAP_ASSETS + "v1/interiors_pt1.png");
+    this.load.image("interiors_pt2",  MAP_ASSETS + "v1/interiors_pt2.png");
+    this.load.image("interiors_pt3",  MAP_ASSETS + "v1/interiors_pt3.png");
+    this.load.image("interiors_pt4",  MAP_ASSETS + "v1/interiors_pt4.png");
+    this.load.image("interiors_pt5",  MAP_ASSETS + "v1/interiors_pt5.png");
+
+    // Block tilesets (for collision / metadata layers)
+    this.load.image("blocks_1", MAP_ASSETS + "blocks/blocks_1.png");
+    this.load.image("blocks_2", MAP_ASSETS + "blocks/blocks_2.png");
+    this.load.image("blocks_3", MAP_ASSETS + "blocks/blocks_3.png");
+
+    // Tiled JSON map
+    this.load.tilemapTiledJSON("map", S + "assets/the_ville/visuals/the_ville_jan7.json");
+
+    // Character sprite sheets + shared atlas
+    for (const name of CHAR_SPRITES) {
+      this.load.atlas('char_' + name, CHAR_PATH + name + '.png', CHAR_PATH + 'atlas.json');
+    }
+  }
+
+  create() {
+    gameScene = this;
+    console.log('Phaser create() called');
+
+    // --- Build tilemap ---
+    const map = this.make.tilemap({ key: "map" });
+
+    // Add ALL tilesets referenced by the JSON (name in JSON -> preloaded image key)
+    const ts = {};
+    ts.CuteRPG_Field_B     = map.addTilesetImage("CuteRPG_Field_B",     "CuteRPG_Field_B");
+    ts.CuteRPG_Field_C     = map.addTilesetImage("CuteRPG_Field_C",     "CuteRPG_Field_C");
+    ts.CuteRPG_Harbor_C    = map.addTilesetImage("CuteRPG_Harbor_C",    "CuteRPG_Harbor_C");
+    ts.Room_Builder_32x32  = map.addTilesetImage("Room_Builder_32x32",  "walls");
+    ts.CuteRPG_Village_B   = map.addTilesetImage("CuteRPG_Village_B",   "CuteRPG_Village_B");
+    ts.CuteRPG_Forest_B    = map.addTilesetImage("CuteRPG_Forest_B",    "CuteRPG_Forest_B");
+    ts.CuteRPG_Desert_C    = map.addTilesetImage("CuteRPG_Desert_C",    "CuteRPG_Desert_C");
+    ts.CuteRPG_Mountains_B = map.addTilesetImage("CuteRPG_Mountains_B", "CuteRPG_Mountains_B");
+    ts.CuteRPG_Desert_B    = map.addTilesetImage("CuteRPG_Desert_B",    "CuteRPG_Desert_B");
+    ts.CuteRPG_Forest_C    = map.addTilesetImage("CuteRPG_Forest_C",    "CuteRPG_Forest_C");
+    ts.interiors_pt1       = map.addTilesetImage("interiors_pt1",       "interiors_pt1");
+    ts.interiors_pt2       = map.addTilesetImage("interiors_pt2",       "interiors_pt2");
+    ts.interiors_pt3       = map.addTilesetImage("interiors_pt3",       "interiors_pt3");
+    ts.interiors_pt4       = map.addTilesetImage("interiors_pt4",       "interiors_pt4");
+    ts.interiors_pt5       = map.addTilesetImage("interiors_pt5",       "interiors_pt5");
+    ts.blocks              = map.addTilesetImage("blocks",              "blocks_1");
+    ts.blocks_2            = map.addTilesetImage("blocks_2",            "blocks_2");
+    ts.blocks_3            = map.addTilesetImage("blocks_3",            "blocks_3");
+
+    // Log which tilesets loaded
+    for (const [name, val] of Object.entries(ts)) {
+      if (!val) console.warn('Tileset FAILED:', name);
+      else console.log('Tileset OK:', name);
+    }
+
+    // Visual tileset group (all except blocks)
+    const visual = [
+      ts.CuteRPG_Field_B, ts.CuteRPG_Field_C, ts.CuteRPG_Harbor_C,
+      ts.CuteRPG_Village_B, ts.CuteRPG_Forest_B, ts.CuteRPG_Desert_C,
+      ts.CuteRPG_Mountains_B, ts.CuteRPG_Desert_B, ts.CuteRPG_Forest_C,
+      ts.interiors_pt1, ts.interiors_pt2, ts.interiors_pt3,
+      ts.interiors_pt4, ts.interiors_pt5, ts.Room_Builder_32x32
+    ].filter(Boolean);
+
+    console.log('Visual tilesets loaded:', visual.length, '/ 15');
+
+    // Create visual layers (same order as original Smallville)
+    const layers = [
+      "Bottom Ground", "Exterior Ground",
+      "Exterior Decoration L1", "Exterior Decoration L2",
+      "Interior Ground", "Wall",
+      "Interior Furniture L1", "Interior Furniture L2 "
+    ];
+    for (const name of layers) {
+      const layer = map.createLayer(name, visual, 0, 0);
+      if (layer) {
+        console.log('Layer OK:', name);
+      } else {
+        // Try with all tilesets as fallback
+        const fallback = map.createLayer(name, Object.values(ts).filter(Boolean), 0, 0);
+        console.warn('Layer', name, fallback ? '(fallback OK)' : 'FAILED');
+      }
+    }
+
+    // Foreground layers (render on top of characters)
+    const fg1 = map.createLayer("Foreground L1", visual, 0, 0);
+    const fg2 = map.createLayer("Foreground L2", visual, 0, 0);
+    if (fg1) fg1.setDepth(10);
+    if (fg2) fg2.setDepth(10);
+    console.log('Foreground L1:', !!fg1, 'L2:', !!fg2);
+
+    // Collision layer (hidden)
+    const collisions = map.createLayer("Collisions", [ts.blocks].filter(Boolean), 0, 0);
+    if (collisions) {
+      collisions.setCollisionByProperty({ collide: true });
+      collisions.setDepth(-1);
+      collisions.setVisible(false);
+    }
+
+    // Hide metadata layers (they exist in JSON but we don't need them visible)
+    for (const metaName of ["Object Interaction Blocks", "Arena Blocks", "Sector Blocks", "World Blocks", "Spawning Blocks", "Special Blocks Registry"]) {
+      const metaLayer = map.createLayer(metaName, [ts.blocks, ts.blocks_2, ts.blocks_3].filter(Boolean), 0, 0);
+      if (metaLayer) {
+        metaLayer.setVisible(false);
+        metaLayer.setDepth(-2);
+      }
+    }
+
+    // --- Camera setup (same as original) ---
+    // Invisible player sprite that camera follows
+    this.player = this.physics.add.sprite(2200, 1600, 'char_' + CHAR_SPRITES[0], 'down')
+      .setSize(30, 40).setOffset(0, 0);
+    this.player.setDepth(-1);
+    this.player.setVisible(false);
+
+    const camera = this.cameras.main;
+    camera.startFollow(this.player);
+    camera.setBounds(0, 0, map.widthInPixels, map.heightInPixels);
+    this.cursors = this.input.keyboard.createCursorKeys();
+
+    // --- Create walk animations for each character ---
+    for (const name of CHAR_SPRITES) {
+      const k = 'char_' + name;
+      for (const dir of ['down', 'left', 'right', 'up']) {
+        this.anims.create({
+          key: k + '-' + dir + '-walk',
+          frames: this.anims.generateFrameNames(k, {
+            prefix: dir + '-walk.', start: 0, end: 3, zeroPad: 3
+          }),
+          frameRate: 4, repeat: -1
+        });
+      }
+    }
+
+    console.log('Map size:', map.widthInPixels, 'x', map.heightInPixels);
+    console.log('Phaser setup complete!');
+
+    // Connect WebSocket after Phaser is ready
+    connectWS();
+  }
+
+  update() {
+    // Camera movement
+    const speed = 400;
+    this.player.body.setVelocity(0);
+    if (this.cursors.left.isDown)  this.player.body.setVelocityX(-speed);
+    if (this.cursors.right.isDown) this.player.body.setVelocityX(speed);
+    if (this.cursors.up.isDown)    this.player.body.setVelocityY(-speed);
+    if (this.cursors.down.isDown)  this.player.body.setVelocityY(speed);
+
+    // Update agents from world state
+    updateAgentSprites();
+  }
+
+  getCharKey(agentName) {
+    if (!(agentName in agentSpriteAssign)) {
+      agentSpriteAssign[agentName] = spriteAssignIndex % CHAR_SPRITES.length;
+      spriteAssignIndex++;
+    }
+    return 'char_' + CHAR_SPRITES[agentSpriteAssign[agentName]];
+  }
+
+  addAgent(name, x, y) {
+    const charKey = this.getCharKey(name);
+    const px = x * TILE_W + TILE_W / 2;
+    const py = y * TILE_W + TILE_W;
+
+    const sprite = this.physics.add.sprite(px, py, charKey, 'down')
+      .setSize(30, 40).setOffset(0, 0);
+    sprite.setDepth(1);
+
+    // Pronunciatio-style label (white box with initials + text)
+    const initials = getInitials(name);
+    const label = this.add.text(px - 6, py - 74, initials + ': ...', {
+      font: '14px monospace',
+      fill: '#000000',
+      padding: { x: 8, y: 6 },
+      backgroundColor: '#ffffffdd',
+      wordWrap: { width: 200 }
+    }).setDepth(3);
+
+    agentSprites[name] = {
+      sprite, label, charKey,
+      lastX: x, lastY: y, direction: 'down'
+    };
+  }
+
+  removeAgent(name) {
+    const e = agentSprites[name];
+    if (e) {
+      e.sprite.destroy();
+      e.label.destroy();
+      delete agentSprites[name];
+    }
+  }
+}
+
+function getInitials(name) {
+  const rgx = /(\p{L}{1})\p{L}+/gu;
+  let m = [...name.matchAll(rgx)] || [];
+  return ((m.shift()?.[1] || '') + (m.pop()?.[1] || '')).toUpperCase();
+}
+
+function updateAgentSprites() {
+  if (!gameScene) return;
+  const active = new Set();
+
+  for (const agent of worldState.agents) {
+    active.add(agent.name);
+    let e = agentSprites[agent.name];
+    if (!e) {
+      gameScene.addAgent(agent.name, agent.x, agent.y);
+      e = agentSprites[agent.name];
+    }
+
+    const tx = agent.x * TILE_W + TILE_W / 2;
+    const ty = agent.y * TILE_W + TILE_W;
+    const dx = agent.x - e.lastX;
+    const dy = agent.y - e.lastY;
+    const moved = (dx !== 0 || dy !== 0);
+
+    if (moved) {
+      let dir;
+      if (Math.abs(dx) > Math.abs(dy)) dir = dx > 0 ? 'right' : 'left';
+      else dir = dy > 0 ? 'down' : 'up';
+      e.direction = dir;
+
+      // Smooth tween to new position
+      gameScene.tweens.add({
+        targets: e.sprite,
+        x: tx, y: ty,
+        duration: 500, ease: 'Linear'
+      });
+
+      // Walk animation
+      e.sprite.anims.play(e.charKey + '-' + dir + '-walk', true);
+      gameScene.time.delayedCall(600, () => {
+        if (agentSprites[agent.name]) {
+          e.sprite.anims.stop();
+          e.sprite.setTexture(e.charKey, e.direction);
+        }
+      });
+
+      e.lastX = agent.x;
+      e.lastY = agent.y;
+    } else {
+      if (!e.sprite.anims.isPlaying) {
+        e.sprite.setTexture(e.charKey, e.direction);
+      }
+      e.sprite.x = tx;
+      e.sprite.y = ty;
+    }
+
+    // Update label
+    const initials = getInitials(agent.name);
+    let labelText = initials + ': ...';
+    if (agent.current_action) {
+      let act = agent.current_action;
+      if (act.startsWith('saying: "')) act = act.slice(9, -1);
+      if (act.length > 35) act = act.substring(0, 35) + '...';
+      labelText = initials + ': ' + act;
+    }
+    e.label.setText(labelText);
+    e.label.x = e.sprite.x - 6;
+    e.label.y = e.sprite.y - 74;
+  }
+
+  // Remove departed agents
+  for (const name of Object.keys(agentSprites)) {
+    if (!active.has(name)) gameScene.removeAgent(name);
+  }
+}
+
+// ============================================================
+// PHASER CONFIG (same as original Smallville)
+// ============================================================
+
+// Calculate game container size
+const sidebarW = 320;
+const infoBarH = 36;
+const gameW = Math.max(800, window.innerWidth - sidebarW);
+const gameH = Math.max(500, window.innerHeight - infoBarH);
+
+const config = {
+  type: Phaser.AUTO,
+  width: gameW,
+  height: gameH,
+  parent: 'game-container',
+  pixelArt: true,
+  physics: {
+    default: 'arcade',
+    arcade: { gravity: { y: 0 } }
+  },
+  scene: [WorldScene]
+};
+
+const game = new Phaser.Game(config);
+
+// ============================================================
+// WEBSOCKET + SIDEBAR UI
+// ============================================================
+function connectWS() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/ws/world/`);
+
+  ws.onopen = () => {
+    document.getElementById('status').innerHTML = '<span class="connected">Connected</span>';
+  };
+  ws.onclose = () => {
+    document.getElementById('status').innerHTML = '<span class="disconnected">Disconnected - reconnecting...</span>';
+    setTimeout(connectWS, 3000);
+  };
+  ws.onerror = () => ws.close();
+
+  ws.onmessage = (e) => {
+    const data = JSON.parse(e.data);
+    if (data.type !== 'world_state') return;
+
+    worldState = data;
+    updateClock(data.clock);
+    updateAgentList(data.agents || []);
+
+    for (const evt of (data.recent_events || [])) {
+      const key = evt.timestamp + evt.type;
+      if (lastEvents.has(key)) continue;
+      lastEvents.add(key);
+      addEventToFeed(evt);
+
+      // Flash speech on Phaser label
+      if (evt.type === 'message' && evt.description) {
+        const match = evt.description.match(/^(.+?):\s(.+)$/);
+        if (match && agentSprites[match[1]]) {
+          const e = agentSprites[match[1]];
+          const msg = match[2].length > 40 ? match[2].substring(0, 40) + '...' : match[2];
+          e.label.setText(getInitials(match[1]) + ': ' + msg);
+        }
+      }
+    }
+
+    if (lastEvents.size > 200) lastEvents = new Set([...lastEvents].slice(-100));
+  };
+}
+
+function updateClock(c) {
+  document.getElementById('clock').textContent =
+    `Day ${c.day}, ${String(c.hour).padStart(2,'0')}:${String(c.minute).padStart(2,'0')}`;
+}
+
+function updateAgentList(agents) {
+  const list = document.getElementById('agent-list');
+  list.innerHTML = '';
+  for (const a of agents) {
+    const li = document.createElement('li');
+    li.onclick = () => {
+      if (gameScene?.player) {
+        gameScene.player.setPosition(a.x * TILE_W + TILE_W / 2, a.y * TILE_W + TILE_W);
+      }
+    };
+
+    const portrait = document.createElement('canvas');
+    portrait.width = 28; portrait.height = 28;
+    portrait.className = 'agent-portrait';
+    const pCtx = portrait.getContext('2d');
+    pCtx.imageSmoothingEnabled = false;
+    const charIdx = agentSpriteAssign[a.name];
+    if (charIdx !== undefined) {
+      const img = new Image();
+      img.src = CHAR_PATH + CHAR_SPRITES[charIdx] + '.png';
+      img.onload = () => pCtx.drawImage(img, 32, 0, 32, 32, 0, 0, 28, 28);
+    }
+
+    const info = document.createElement('div');
+    info.className = 'agent-info';
+    info.innerHTML = `<span class="agent-name">${esc(a.name)}</span><span class="agent-action">${esc(a.current_action || 'idle')}</span>`;
+
+    const zone = document.createElement('span');
+    zone.className = 'agent-zone';
+    zone.textContent = a.zone || '?';
+
+    li.appendChild(portrait);
+    li.appendChild(info);
+    li.appendChild(zone);
+    list.appendChild(li);
+  }
+}
+
+function addEventToFeed(evt) {
+  const feed = document.getElementById('event-feed');
+  const div = document.createElement('div');
+  div.className = 'event-item';
+  const d = esc(evt.description || '');
+  if (evt.type === 'message') div.innerHTML = `<span class="ev-msg">${d}</span>`;
+  else if (evt.type === 'emote') div.innerHTML = `<span class="ev-emote">${d}</span>`;
+  else if (evt.type === 'move') div.innerHTML = `<span class="ev-move">${d}</span>`;
+  else div.innerHTML = `<span class="ev-type">[${evt.type}]</span> ${d}`;
+  feed.appendChild(div);
+  feed.scrollTop = feed.scrollHeight;
+  while (feed.children.length > 100) feed.removeChild(feed.firstChild);
+}
+
+function esc(t) { const d = document.createElement('div'); d.textContent = t; return d.innerHTML; }
+</script>
+</body>
+</html>

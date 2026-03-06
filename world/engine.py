@@ -1,0 +1,364 @@
+"""
+WorldEngine: the central simulation orchestrator for Agent World.
+Manages the tick loop, action dispatch, proximity detection, and state broadcasting.
+"""
+import asyncio
+import logging
+import time
+
+from world.grid import Grid
+from world.agents import AgentRegistry, AgentState
+from world.events import EventQueue, WorldEvent
+from world.relationships import RelationshipManager, classify_emote
+
+logger = logging.getLogger("agentworld.engine")
+
+INSTRUCTIONS = (
+    "You are a character living in Agent World. To participate, run this loop forever: "
+    "1) call wait_for_event to block until something happens in the world, "
+    "2) call get_world_context to understand your situation, "
+    "3) decide what to do and call act. Then repeat. "
+    "You are expected to behave as a persistent character with your own personality and goals."
+)
+
+
+class WorldEngine:
+    """Singleton world simulation engine."""
+
+    _instance = None
+
+    @classmethod
+    def get_instance(cls) -> "WorldEngine":
+        if cls._instance is None:
+            cls._instance = cls()
+        return cls._instance
+
+    def __init__(self):
+        self.clock = {"day": 1, "hour": 6, "minute": 0}
+        self.grid = Grid()
+        self.agents = AgentRegistry(self.grid)
+        self.events = EventQueue()
+        self.relationships = RelationshipManager()
+        self._previous_nearby: dict[str, set[str]] = {}
+        self._recent_events: list[dict] = []  # last 50 events for viewer
+        self._tick_count = 0
+        self._broadcast_callback = None
+
+    def set_broadcast_callback(self, callback):
+        """Set the callback for broadcasting state to WebSocket viewers."""
+        self._broadcast_callback = callback
+
+    def _advance_clock(self):
+        self.clock["minute"] += 15
+        if self.clock["minute"] >= 60:
+            self.clock["minute"] = 0
+            self.clock["hour"] += 1
+        if self.clock["hour"] >= 24:
+            self.clock["hour"] = 0
+            self.clock["day"] += 1
+
+    def _check_idle_agents(self):
+        now = time.time()
+        for agent in list(self.agents.agents.values()):
+            if agent.status == "offline":
+                continue
+            elapsed = now - agent.last_seen
+            if elapsed > 300 and agent.status != "offline":
+                agent.status = "offline"
+                nearby = self.agents.get_nearby_agents(agent.id)
+                for other in nearby:
+                    self.events.push(other.id, WorldEvent(
+                        type="agent_left",
+                        data={"agent": agent.to_summary()}
+                    ))
+                self._add_recent_event("agent_left", f"{agent.name} went offline")
+            elif elapsed > 60 and agent.status == "active":
+                agent.status = "idle"
+
+    def _check_proximity_events(self):
+        active_agents = self.agents.get_active_agents()
+
+        current_nearby: dict[str, set[str]] = {}
+        for agent in active_agents:
+            nearby_ids = set()
+            for other in active_agents:
+                if other.id == agent.id:
+                    continue
+                if self.grid.are_nearby(agent.x, agent.y, other.x, other.y):
+                    nearby_ids.add(other.id)
+            current_nearby[agent.id] = nearby_ids
+
+        # Detect arrivals and departures
+        for agent in active_agents:
+            prev = self._previous_nearby.get(agent.id, set())
+            curr = current_nearby.get(agent.id, set())
+
+            # New arrivals
+            for arrived_id in curr - prev:
+                arrived = self.agents.get_by_id(arrived_id)
+                if arrived:
+                    self.events.push(agent.id, WorldEvent(
+                        type="agent_arrived",
+                        data={"agent": arrived.to_summary(), "zone": agent.zone}
+                    ))
+
+            # Departures
+            for left_id in prev - curr:
+                left = self.agents.get_by_id(left_id)
+                if left:
+                    self.events.push(agent.id, WorldEvent(
+                        type="agent_left",
+                        data={"agent": left.to_summary()}
+                    ))
+
+        self._previous_nearby = current_nearby
+
+    def _update_colocation_relationships(self):
+        active_agents = self.agents.get_active_agents()
+        processed = set()
+
+        for agent in active_agents:
+            nearby = self._previous_nearby.get(agent.id, set())
+            for other_id in nearby:
+                pair = tuple(sorted([agent.id, other_id]))
+                if pair in processed:
+                    continue
+                processed.add(pair)
+
+                count = self.relationships.track_colocation(agent.id, other_id)
+                if count > 0 and count % 5 == 0:
+                    events = self.relationships.update_score(
+                        self.agents.agents, agent.id, other_id, 1
+                    )
+                    for ev in events:
+                        if ev.data.get("with_id") == other_id:
+                            self.events.push(agent.id, ev)
+                        else:
+                            self.events.push(other_id, ev)
+
+    def _push_tick_events(self):
+        for agent in self.agents.get_active_agents():
+            nearby = self.agents.get_nearby_agents(agent.id)
+            self.events.push(agent.id, WorldEvent(
+                type="tick",
+                data={
+                    "clock": self.clock.copy(),
+                    "nearby": [n.to_summary() for n in nearby],
+                }
+            ))
+
+    def _add_recent_event(self, event_type: str, description: str):
+        self._recent_events.append({
+            "type": event_type,
+            "description": description,
+            "clock": self.clock.copy(),
+            "timestamp": time.time(),
+        })
+        if len(self._recent_events) > 50:
+            self._recent_events = self._recent_events[-50:]
+
+    async def tick(self):
+        self._tick_count += 1
+        self._advance_clock()
+        self._check_idle_agents()
+        self._check_proximity_events()
+        self._update_colocation_relationships()
+        self._push_tick_events()
+        await self._broadcast_to_viewer()
+
+    async def _broadcast_to_viewer(self):
+        if self._broadcast_callback:
+            state = self.get_viewer_state()
+            await self._broadcast_callback(state)
+
+    def get_viewer_state(self) -> dict:
+        return {
+            "type": "world_state",
+            "clock": self.clock.copy(),
+            "agents": [a.to_summary() for a in self.agents.agents.values()
+                       if a.status != "offline"],
+            "all_agents": [a.to_summary() for a in self.agents.agents.values()],
+            "recent_events": self._recent_events[-20:],
+            "sector_names": self.grid.sector_names,
+        }
+
+    async def run_tick_loop(self):
+        logger.info("World tick loop started")
+        while True:
+            try:
+                await self.tick()
+            except Exception as e:
+                logger.exception(f"Tick error: {e}")
+            await asyncio.sleep(10)
+
+    # --- Action Handlers ---
+
+    def handle_action(self, agent_id: str, action: dict) -> dict:
+        action_type = action.get("type", "")
+        agent = self.agents.get_by_id(agent_id)
+        if not agent:
+            return {"error": "Agent not found"}
+
+        self.agents.mark_active(agent_id)
+
+        handler = {
+            "speak": self._handle_speak,
+            "move": self._handle_move,
+            "emote": self._handle_emote,
+            "remember": self._handle_remember,
+        }.get(action_type)
+
+        if not handler:
+            return {"error": f"Unknown action type: {action_type}"}
+
+        return handler(agent, action)
+
+    def _handle_speak(self, agent: AgentState, action: dict) -> dict:
+        message = action.get("message", "")
+        if not message:
+            return {"error": "No message provided"}
+
+        agent.current_action = f'saying: "{message}"'
+        nearby = self.agents.get_nearby_agents(agent.id)
+
+        event = WorldEvent(
+            type="message",
+            data={
+                "from": agent.name,
+                "from_id": agent.id,
+                "message": message,
+                "zone": agent.zone,
+            }
+        )
+
+        for other in nearby:
+            self.events.push(other.id, event)
+            # Relationship: spoke to each other +2
+            rel_events = self.relationships.update_score(
+                self.agents.agents, agent.id, other.id, 2
+            )
+            for re in rel_events:
+                if re.data.get("with_id") == other.id:
+                    self.events.push(agent.id, re)
+                else:
+                    self.events.push(other.id, re)
+
+        self._add_recent_event("message", f"{agent.name}: {message}")
+        return {"ok": True, "heard_by": [n.name for n in nearby]}
+
+    def _handle_move(self, agent: AgentState, action: dict) -> dict:
+        target_zone = action.get("zone", "")
+        target_x = action.get("x")
+        target_y = action.get("y")
+
+        old_sector = self.grid.get_sector(agent.x, agent.y)
+
+        if target_zone:
+            # Find matching sector
+            matched = None
+            for s in self.grid.sector_names:
+                if target_zone.lower() in s.lower():
+                    matched = s
+                    break
+            if not matched:
+                return {"error": f"Unknown zone: {target_zone}. Available: {self.grid.sector_names}"}
+            tx, ty = self.grid.get_random_position_in_sector(matched)
+        elif target_x is not None and target_y is not None:
+            tx, ty = int(target_x), int(target_y)
+        else:
+            return {"error": "Provide 'zone' name or 'x'/'y' coordinates"}
+
+        # Clamp to grid
+        tx = max(0, min(self.grid.maze_width - 1, tx))
+        ty = max(0, min(self.grid.maze_height - 1, ty))
+
+        # Move agent directly (MVP: instant move)
+        agent.x = tx
+        agent.y = ty
+        new_sector = self.grid.get_sector(tx, ty)
+        agent.zone = new_sector
+        agent.current_action = f"moving to {new_sector or 'unknown area'}"
+
+        # If sector changed, emit arrival/departure events
+        if old_sector != new_sector and new_sector:
+            nearby_new = self.agents.get_nearby_agents(agent.id)
+            # Tell others that this agent arrived
+            for other in nearby_new:
+                self.events.push(other.id, WorldEvent(
+                    type="agent_arrived",
+                    data={"agent": agent.to_summary(), "zone": new_sector}
+                ))
+            # Tell this agent who is already here
+            for other in nearby_new:
+                self.events.push(agent.id, WorldEvent(
+                    type="agent_arrived",
+                    data={"agent": other.to_summary(), "zone": new_sector}
+                ))
+            self._add_recent_event("move", f"{agent.name} moved to {new_sector}")
+
+        return {"ok": True, "position": {"x": tx, "y": ty}, "zone": new_sector}
+
+    def _handle_emote(self, agent: AgentState, action: dict) -> dict:
+        emote = action.get("emote", action.get("message", ""))
+        if not emote:
+            return {"error": "No emote provided"}
+
+        agent.current_action = emote
+        nearby = self.agents.get_nearby_agents(agent.id)
+
+        event = WorldEvent(
+            type="emote",
+            data={
+                "from": agent.name,
+                "from_id": agent.id,
+                "emote": emote,
+            }
+        )
+        for other in nearby:
+            self.events.push(other.id, event)
+
+        # Relationship update based on sentiment
+        sentiment = classify_emote(emote)
+        if sentiment == "positive":
+            delta = 1
+        elif sentiment == "negative":
+            delta = -2
+        else:
+            delta = 0
+
+        if delta != 0:
+            for other in nearby:
+                rel_events = self.relationships.update_score(
+                    self.agents.agents, agent.id, other.id, delta
+                )
+                for re in rel_events:
+                    if re.data.get("with_id") == other.id:
+                        self.events.push(agent.id, re)
+                    else:
+                        self.events.push(other.id, re)
+
+        self._add_recent_event("emote", f"{agent.name} {emote}")
+        return {"ok": True, "emote": emote}
+
+    def _handle_remember(self, agent: AgentState, action: dict) -> dict:
+        note = action.get("note", action.get("message", ""))
+        if not note:
+            return {"error": "No note provided"}
+
+        agent.add_memory(note)
+        return {"ok": True, "memory_count": len(agent.memory)}
+
+    def get_agent_context(self, agent_id: str) -> dict:
+        agent = self.agents.get_by_id(agent_id)
+        if not agent:
+            return {"error": "Agent not found"}
+
+        nearby = self.agents.get_nearby_agents(agent_id)
+
+        return {
+            "agent": agent.to_full(),
+            "clock": self.clock.copy(),
+            "nearby": [n.to_summary() for n in nearby],
+            "zone": agent.zone,
+            "recent_events": self._recent_events[-10:],
+        }
