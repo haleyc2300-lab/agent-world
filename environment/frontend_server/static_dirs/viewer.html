@@ -15,11 +15,27 @@
     flex: 1; position: relative; overflow: hidden; background: #000;
   }
 
+  /* Minimap overlay */
+  #minimap-container {
+    position: absolute; bottom: 46px; left: 10px; z-index: 10;
+    border: 2px solid #555; border-radius: 4px; background: #111;
+    cursor: pointer; overflow: hidden;
+    width: 200px; height: 143px;
+  }
+  #minimap { width: 200px; height: 143px; display: block; }
+
   #info-bar {
     height: 36px; background: #222; border-top: 1px solid #444;
     display: flex; align-items: center; padding: 0 16px; font-size: 13px; gap: 20px;
   }
   #info-bar .clock { color: #ffd700; font-weight: bold; }
+  #info-bar .zoom-controls { display: flex; align-items: center; gap: 6px; }
+  #info-bar .zoom-controls button {
+    background: #333; color: #ccc; border: 1px solid #555; border-radius: 3px;
+    width: 24px; height: 24px; cursor: pointer; font-size: 14px; line-height: 1;
+  }
+  #info-bar .zoom-controls button:hover { background: #444; }
+  #info-bar .zoom-label { font-size: 11px; color: #999; min-width: 36px; text-align: center; }
   #info-bar .status { margin-left: auto; }
   .connected { color: #55efc4; }
   .disconnected { color: #ff6b6b; }
@@ -40,9 +56,10 @@
   #agent-list li {
     padding: 6px 8px; margin-bottom: 3px; border-radius: 4px;
     background: #2a2a2a; font-size: 12px; display: flex; align-items: center;
-    cursor: pointer; border: 1px solid transparent;
+    cursor: pointer; border: 1px solid transparent; transition: border-color 0.2s, background 0.2s;
   }
   #agent-list li:hover { border-color: #555; background: #333; }
+  #agent-list li.selected { border-color: #ffd700; background: #2d2a1e; }
   .agent-portrait {
     width: 28px; height: 28px; margin-right: 8px; flex-shrink: 0;
     image-rendering: pixelated; border: 1px solid #555; border-radius: 3px;
@@ -72,10 +89,19 @@
 <body>
 
 <div id="main-area">
-  <div id="game-container"></div>
+  <div id="game-container">
+    <div id="minimap-container">
+      <canvas id="minimap" width="200" height="143"></canvas>
+    </div>
+  </div>
   <div id="info-bar">
     <span class="clock" id="clock">Day 1, 06:00</span>
-    <span>Arrow keys to move camera</span>
+    <div class="zoom-controls">
+      <button id="zoom-out" title="Zoom out">-</button>
+      <span class="zoom-label" id="zoom-label">1.0x</span>
+      <button id="zoom-in" title="Zoom in">+</button>
+    </div>
+    <span>Drag or arrow keys to move camera</span>
     <span class="status" id="status"><span class="disconnected">Connecting...</span></span>
   </div>
 </div>
@@ -105,6 +131,8 @@ const TILE_W = 32;
 const S = '/static/';
 const MAP_ASSETS = S + 'assets/the_ville/visuals/map_assets/';
 const CHAR_PATH = S + 'assets/characters/';
+const MAP_W_PX = 140 * TILE_W;  // 4480
+const MAP_H_PX = 100 * TILE_W;  // 3200
 
 // Character sprite pool
 const CHAR_SPRITES = [
@@ -124,6 +152,10 @@ let agentSpriteAssign = {};
 let gameScene = null;
 let ws = null;
 let lastEvents = new Set();
+let selectedAgent = null;
+let currentZoom = 1.0;
+const MIN_ZOOM = 0.5;
+const MAX_ZOOM = 3.0;
 
 // ============================================================
 // PHASER SCENE
@@ -132,7 +164,6 @@ class WorldScene extends Phaser.Scene {
   constructor() { super({ key: 'WorldScene' }); }
 
   preload() {
-    // Show loading progress
     this.load.on('progress', (val) => {
       console.log('Loading: ' + Math.round(val * 100) + '%');
     });
@@ -140,8 +171,7 @@ class WorldScene extends Phaser.Scene {
       console.error('Failed to load:', file.src);
     });
 
-    // --- Tilesets (exactly matching the Tiled JSON tileset names) ---
-    // CuteRPG tilesets
+    // --- Tilesets ---
     this.load.image("CuteRPG_Field_B",     MAP_ASSETS + "cute_rpg_word_VXAce/tilesets/CuteRPG_Field_B.png");
     this.load.image("CuteRPG_Field_C",     MAP_ASSETS + "cute_rpg_word_VXAce/tilesets/CuteRPG_Field_C.png");
     this.load.image("CuteRPG_Harbor_C",    MAP_ASSETS + "cute_rpg_word_VXAce/tilesets/CuteRPG_Harbor_C.png");
@@ -151,16 +181,12 @@ class WorldScene extends Phaser.Scene {
     this.load.image("CuteRPG_Mountains_B", MAP_ASSETS + "cute_rpg_word_VXAce/tilesets/CuteRPG_Mountains_B.png");
     this.load.image("CuteRPG_Desert_B",    MAP_ASSETS + "cute_rpg_word_VXAce/tilesets/CuteRPG_Desert_B.png");
     this.load.image("CuteRPG_Forest_C",    MAP_ASSETS + "cute_rpg_word_VXAce/tilesets/CuteRPG_Forest_C.png");
-
-    // Room builder + interiors
     this.load.image("walls",          MAP_ASSETS + "v1/Room_Builder_32x32.png");
     this.load.image("interiors_pt1",  MAP_ASSETS + "v1/interiors_pt1.png");
     this.load.image("interiors_pt2",  MAP_ASSETS + "v1/interiors_pt2.png");
     this.load.image("interiors_pt3",  MAP_ASSETS + "v1/interiors_pt3.png");
     this.load.image("interiors_pt4",  MAP_ASSETS + "v1/interiors_pt4.png");
     this.load.image("interiors_pt5",  MAP_ASSETS + "v1/interiors_pt5.png");
-
-    // Block tilesets (for collision / metadata layers)
     this.load.image("blocks_1", MAP_ASSETS + "blocks/blocks_1.png");
     this.load.image("blocks_2", MAP_ASSETS + "blocks/blocks_2.png");
     this.load.image("blocks_3", MAP_ASSETS + "blocks/blocks_3.png");
@@ -172,6 +198,9 @@ class WorldScene extends Phaser.Scene {
     for (const name of CHAR_SPRITES) {
       this.load.atlas('char_' + name, CHAR_PATH + name + '.png', CHAR_PATH + 'atlas.json');
     }
+
+    // Minimap background image
+    this.load.image('minimap_bg', S + 'the_ville_full_map.png');
   }
 
   create() {
@@ -181,7 +210,6 @@ class WorldScene extends Phaser.Scene {
     // --- Build tilemap ---
     const map = this.make.tilemap({ key: "map" });
 
-    // Add ALL tilesets referenced by the JSON (name in JSON -> preloaded image key)
     const ts = {};
     ts.CuteRPG_Field_B     = map.addTilesetImage("CuteRPG_Field_B",     "CuteRPG_Field_B");
     ts.CuteRPG_Field_C     = map.addTilesetImage("CuteRPG_Field_C",     "CuteRPG_Field_C");
@@ -202,13 +230,10 @@ class WorldScene extends Phaser.Scene {
     ts.blocks_2            = map.addTilesetImage("blocks_2",            "blocks_2");
     ts.blocks_3            = map.addTilesetImage("blocks_3",            "blocks_3");
 
-    // Log which tilesets loaded
     for (const [name, val] of Object.entries(ts)) {
       if (!val) console.warn('Tileset FAILED:', name);
-      else console.log('Tileset OK:', name);
     }
 
-    // Visual tileset group (all except blocks)
     const visual = [
       ts.CuteRPG_Field_B, ts.CuteRPG_Field_C, ts.CuteRPG_Harbor_C,
       ts.CuteRPG_Village_B, ts.CuteRPG_Forest_B, ts.CuteRPG_Desert_C,
@@ -217,9 +242,7 @@ class WorldScene extends Phaser.Scene {
       ts.interiors_pt4, ts.interiors_pt5, ts.Room_Builder_32x32
     ].filter(Boolean);
 
-    console.log('Visual tilesets loaded:', visual.length, '/ 15');
-
-    // Create visual layers (same order as original Smallville)
+    // Create visual layers
     const layers = [
       "Bottom Ground", "Exterior Ground",
       "Exterior Decoration L1", "Exterior Decoration L2",
@@ -228,21 +251,16 @@ class WorldScene extends Phaser.Scene {
     ];
     for (const name of layers) {
       const layer = map.createLayer(name, visual, 0, 0);
-      if (layer) {
-        console.log('Layer OK:', name);
-      } else {
-        // Try with all tilesets as fallback
-        const fallback = map.createLayer(name, Object.values(ts).filter(Boolean), 0, 0);
-        console.warn('Layer', name, fallback ? '(fallback OK)' : 'FAILED');
+      if (!layer) {
+        map.createLayer(name, Object.values(ts).filter(Boolean), 0, 0);
       }
     }
 
-    // Foreground layers (render on top of characters)
+    // Foreground layers
     const fg1 = map.createLayer("Foreground L1", visual, 0, 0);
     const fg2 = map.createLayer("Foreground L2", visual, 0, 0);
     if (fg1) fg1.setDepth(10);
     if (fg2) fg2.setDepth(10);
-    console.log('Foreground L1:', !!fg1, 'L2:', !!fg2);
 
     // Collision layer (hidden)
     const collisions = map.createLayer("Collisions", [ts.blocks].filter(Boolean), 0, 0);
@@ -252,7 +270,7 @@ class WorldScene extends Phaser.Scene {
       collisions.setVisible(false);
     }
 
-    // Hide metadata layers (they exist in JSON but we don't need them visible)
+    // Hide metadata layers
     for (const metaName of ["Object Interaction Blocks", "Arena Blocks", "Sector Blocks", "World Blocks", "Spawning Blocks", "Special Blocks Registry"]) {
       const metaLayer = map.createLayer(metaName, [ts.blocks, ts.blocks_2, ts.blocks_3].filter(Boolean), 0, 0);
       if (metaLayer) {
@@ -261,8 +279,7 @@ class WorldScene extends Phaser.Scene {
       }
     }
 
-    // --- Camera setup (same as original) ---
-    // Invisible player sprite that camera follows
+    // --- Camera setup ---
     this.player = this.physics.add.sprite(2200, 1600, 'char_' + CHAR_SPRITES[0], 'down')
       .setSize(30, 40).setOffset(0, 0);
     this.player.setDepth(-1);
@@ -273,7 +290,57 @@ class WorldScene extends Phaser.Scene {
     camera.setBounds(0, 0, map.widthInPixels, map.heightInPixels);
     this.cursors = this.input.keyboard.createCursorKeys();
 
-    // --- Create walk animations for each character ---
+    // --- Day/night overlay (fixed to camera, depth above foreground) ---
+    this.dayNightOverlay = this.add.rectangle(
+      camera.width / 2, camera.height / 2,
+      camera.width + 200, camera.height + 200,
+      0x000033, 0
+    );
+    this.dayNightOverlay.setScrollFactor(0);
+    this.dayNightOverlay.setDepth(20);
+
+    // --- Mouse wheel zoom ---
+    this.input.on('wheel', (pointer, gameObjects, deltaX, deltaY) => {
+      const oldZoom = currentZoom;
+      if (deltaY > 0) currentZoom = Math.max(MIN_ZOOM, currentZoom - 0.1);
+      else currentZoom = Math.min(MAX_ZOOM, currentZoom + 0.1);
+      currentZoom = Math.round(currentZoom * 10) / 10;
+      if (currentZoom !== oldZoom) {
+        camera.setZoom(currentZoom);
+        updateZoomLabel();
+      }
+    });
+
+    // --- Click-and-drag camera panning ---
+    this.isDragging = false;
+    this.dragPrevX = 0;
+    this.dragPrevY = 0;
+
+    this.input.on('pointerdown', (pointer) => {
+      this.isDragging = true;
+      this.dragPrevX = pointer.x;
+      this.dragPrevY = pointer.y;
+      camera.stopFollow();
+    });
+
+    this.input.on('pointermove', (pointer) => {
+      if (!this.isDragging) return;
+      const dx = (this.dragPrevX - pointer.x) / currentZoom;
+      const dy = (this.dragPrevY - pointer.y) / currentZoom;
+      this.player.x += dx;
+      this.player.y += dy;
+      this.dragPrevX = pointer.x;
+      this.dragPrevY = pointer.y;
+    });
+
+    this.input.on('pointerup', () => {
+      if (this.isDragging) {
+        this.isDragging = false;
+        camera.startFollow(this.player);
+      }
+    });
+
+    // --- Create walk animations ---
     for (const name of CHAR_SPRITES) {
       const k = 'char_' + name;
       for (const dir of ['down', 'left', 'right', 'up']) {
@@ -290,12 +357,11 @@ class WorldScene extends Phaser.Scene {
     console.log('Map size:', map.widthInPixels, 'x', map.heightInPixels);
     console.log('Phaser setup complete!');
 
-    // Connect WebSocket after Phaser is ready
     connectWS();
+    initMinimap();
   }
 
   update() {
-    // Camera movement
     const speed = 400;
     this.player.body.setVelocity(0);
     if (this.cursors.left.isDown)  this.player.body.setVelocityX(-speed);
@@ -303,7 +369,6 @@ class WorldScene extends Phaser.Scene {
     if (this.cursors.up.isDown)    this.player.body.setVelocityY(-speed);
     if (this.cursors.down.isDown)  this.player.body.setVelocityY(speed);
 
-    // Update agents from world state
     updateAgentSprites();
   }
 
@@ -324,19 +389,23 @@ class WorldScene extends Phaser.Scene {
       .setSize(30, 40).setOffset(0, 0);
     sprite.setDepth(1);
 
-    // Pronunciatio-style label (white box with initials + text)
-    const initials = getInitials(name);
-    const label = this.add.text(px - 6, py - 74, initials + ': ...', {
-      font: '14px monospace',
-      fill: '#000000',
-      padding: { x: 8, y: 6 },
-      backgroundColor: '#ffffffdd',
-      wordWrap: { width: 200 }
-    }).setDepth(3);
+    // Name label below sprite
+    const nameLabel = this.add.text(px, py + 18, name, {
+      font: 'bold 10px sans-serif',
+      fill: '#ffffff',
+      stroke: '#000000',
+      strokeThickness: 3,
+    }).setOrigin(0.5, 0).setDepth(2);
+
+    // Selection highlight ring (hidden by default)
+    const highlight = this.add.ellipse(px, py + 8, 36, 18, 0xffd700, 0.5);
+    highlight.setDepth(0.5);
+    highlight.setVisible(false);
 
     agentSprites[name] = {
-      sprite, label, charKey,
-      lastX: x, lastY: y, direction: 'down'
+      sprite, nameLabel, highlight, charKey,
+      lastX: x, lastY: y, direction: 'down',
+      speechBubble: null
     };
   }
 
@@ -344,9 +413,106 @@ class WorldScene extends Phaser.Scene {
     const e = agentSprites[name];
     if (e) {
       e.sprite.destroy();
-      e.label.destroy();
+      e.nameLabel.destroy();
+      e.highlight.destroy();
+      if (e.speechBubble) e.speechBubble.destroy();
       delete agentSprites[name];
     }
+  }
+
+  showSpeechBubble(agentName, text) {
+    const e = agentSprites[agentName];
+    if (!e) return;
+
+    // Remove existing bubble
+    if (e.speechBubble) e.speechBubble.destroy();
+
+    const maxW = 220;
+    const padding = 8;
+    const tailH = 6;
+
+    // Create container
+    const container = this.add.container(e.sprite.x, e.sprite.y - 40);
+    container.setDepth(5);
+
+    // Measure text
+    const txt = this.add.text(0, 0, text, {
+      font: '11px sans-serif',
+      fill: '#222222',
+      wordWrap: { width: maxW - padding * 2 },
+      lineSpacing: 2
+    }).setOrigin(0.5, 1);
+
+    const bw = Math.min(maxW, txt.width + padding * 2);
+    const bh = txt.height + padding * 2;
+
+    // Rounded rect background
+    const bg = this.add.graphics();
+    bg.fillStyle(0xffffff, 0.95);
+    bg.fillRoundedRect(-bw/2, -bh - tailH, bw, bh, 6);
+    // Tail triangle
+    bg.fillTriangle(-4, -tailH, 4, -tailH, 0, 0);
+
+    txt.setPosition(0, -tailH - padding);
+
+    container.add([bg, txt]);
+
+    // Fade out after 6 seconds
+    this.tweens.add({
+      targets: container,
+      alpha: 0,
+      delay: 6000,
+      duration: 2000,
+      onComplete: () => {
+        container.destroy();
+        if (agentSprites[agentName] && agentSprites[agentName].speechBubble === container) {
+          agentSprites[agentName].speechBubble = null;
+        }
+      }
+    });
+
+    e.speechBubble = container;
+  }
+
+  selectAgent(name) {
+    // Deselect previous
+    if (selectedAgent && agentSprites[selectedAgent]) {
+      agentSprites[selectedAgent].highlight.setVisible(false);
+    }
+
+    selectedAgent = name;
+
+    const e = agentSprites[name];
+    if (!e) return;
+
+    // Show highlight ring
+    e.highlight.setVisible(true);
+
+    // Pulse animation on highlight
+    this.tweens.killTweensOf(e.highlight);
+    e.highlight.setAlpha(0.5);
+    this.tweens.add({
+      targets: e.highlight,
+      alpha: { from: 0.3, to: 0.7 },
+      duration: 800,
+      yoyo: true,
+      repeat: -1,
+      ease: 'Sine.easeInOut'
+    });
+
+    // Smooth camera pan to agent
+    this.cameras.main.stopFollow();
+    this.cameras.main.pan(e.sprite.x, e.sprite.y, 500, 'Sine.easeInOut', false, (cam, progress) => {
+      if (progress === 1) {
+        this.player.setPosition(e.sprite.x, e.sprite.y);
+        this.cameras.main.startFollow(this.player);
+      }
+    });
+
+    // Update sidebar selection
+    document.querySelectorAll('#agent-list li').forEach((li, i) => {
+      li.classList.toggle('selected', li.dataset.agent === name);
+    });
   }
 }
 
@@ -380,14 +546,17 @@ function updateAgentSprites() {
       else dir = dy > 0 ? 'down' : 'up';
       e.direction = dir;
 
-      // Smooth tween to new position
       gameScene.tweens.add({
-        targets: e.sprite,
-        x: tx, y: ty,
-        duration: 500, ease: 'Linear'
+        targets: [e.sprite, e.highlight],
+        x: tx, y: { value: ty, offset: 8 },
+        duration: 500, ease: 'Linear',
+        onUpdate: () => {
+          e.nameLabel.setPosition(e.sprite.x, e.sprite.y + 18);
+          e.highlight.setPosition(e.sprite.x, e.sprite.y + 8);
+          if (e.speechBubble) e.speechBubble.setPosition(e.sprite.x, e.sprite.y - 40);
+        }
       });
 
-      // Walk animation
       e.sprite.anims.play(e.charKey + '-' + dir + '-walk', true);
       gameScene.time.delayedCall(600, () => {
         if (agentSprites[agent.name]) {
@@ -404,20 +573,10 @@ function updateAgentSprites() {
       }
       e.sprite.x = tx;
       e.sprite.y = ty;
+      e.nameLabel.setPosition(tx, ty + 18);
+      e.highlight.setPosition(tx, ty + 8);
+      if (e.speechBubble) e.speechBubble.setPosition(tx, ty - 40);
     }
-
-    // Update label
-    const initials = getInitials(agent.name);
-    let labelText = initials + ': ...';
-    if (agent.current_action) {
-      let act = agent.current_action;
-      if (act.startsWith('saying: "')) act = act.slice(9, -1);
-      if (act.length > 35) act = act.substring(0, 35) + '...';
-      labelText = initials + ': ' + act;
-    }
-    e.label.setText(labelText);
-    e.label.x = e.sprite.x - 6;
-    e.label.y = e.sprite.y - 74;
   }
 
   // Remove departed agents
@@ -427,10 +586,154 @@ function updateAgentSprites() {
 }
 
 // ============================================================
-// PHASER CONFIG (same as original Smallville)
+// DAY/NIGHT CYCLE
 // ============================================================
+function updateDayNight(hour) {
+  if (!gameScene || !gameScene.dayNightOverlay) return;
+  const ov = gameScene.dayNightOverlay;
 
-// Calculate game container size
+  let color, alpha;
+  if (hour >= 6 && hour < 8) {
+    // Dawn: warm orange tint
+    color = 0xff8c00;
+    alpha = 0.12 * (1 - (hour - 6) / 2);
+  } else if (hour >= 8 && hour < 17) {
+    // Daytime: clear
+    color = 0x000000;
+    alpha = 0;
+  } else if (hour >= 17 && hour < 20) {
+    // Sunset: warm orange
+    const t = (hour - 17) / 3;
+    color = 0xff6600;
+    alpha = t * 0.15;
+  } else {
+    // Night (20-6): dark blue
+    color = 0x000033;
+    if (hour >= 20) alpha = 0.15 + ((hour - 20) / 4) * 0.2;
+    else alpha = 0.35 - (hour / 6) * 0.2; // 0-6am: gradually lighten
+  }
+
+  gameScene.tweens.killTweensOf(ov);
+  gameScene.tweens.add({
+    targets: ov,
+    alpha: alpha,
+    duration: 1000,
+    ease: 'Linear'
+  });
+  ov.setFillStyle(color, alpha);
+}
+
+// ============================================================
+// MINIMAP
+// ============================================================
+let minimapImg = null;
+
+function initMinimap() {
+  const canvas = document.getElementById('minimap');
+  const img = new Image();
+  img.src = S + 'the_ville_full_map.png';
+  img.onload = () => {
+    minimapImg = img;
+    drawMinimap();
+  };
+
+  canvas.addEventListener('click', (e) => {
+    if (!gameScene) return;
+    const rect = canvas.getBoundingClientRect();
+    const mx = (e.clientX - rect.left) / canvas.width;
+    const my = (e.clientY - rect.top) / canvas.height;
+    const worldX = mx * MAP_W_PX;
+    const worldY = my * MAP_H_PX;
+    gameScene.player.setPosition(worldX, worldY);
+  });
+
+  setInterval(drawMinimap, 500);
+}
+
+function drawMinimap() {
+  const canvas = document.getElementById('minimap');
+  const ctx = canvas.getContext('2d');
+
+  if (minimapImg) {
+    ctx.drawImage(minimapImg, 0, 0, canvas.width, canvas.height);
+  } else {
+    ctx.fillStyle = '#1a2a1a';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  }
+
+  // Draw viewport rectangle
+  if (gameScene) {
+    const cam = gameScene.cameras.main;
+    const scaleX = canvas.width / MAP_W_PX;
+    const scaleY = canvas.height / MAP_H_PX;
+
+    const vx = cam.scrollX * scaleX;
+    const vy = cam.scrollY * scaleY;
+    const vw = (cam.width / currentZoom) * scaleX;
+    const vh = (cam.height / currentZoom) * scaleY;
+
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(vx, vy, vw, vh);
+  }
+
+  // Draw agent dots
+  for (const agent of worldState.agents) {
+    const ax = (agent.x * TILE_W / MAP_W_PX) * canvas.width;
+    const ay = (agent.y * TILE_W / MAP_H_PX) * canvas.height;
+
+    ctx.beginPath();
+    ctx.arc(ax, ay, agent.name === selectedAgent ? 4 : 3, 0, Math.PI * 2);
+    ctx.fillStyle = agent.name === selectedAgent ? '#ffd700' : '#55efc4';
+    ctx.fill();
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = 0.5;
+    ctx.stroke();
+  }
+}
+
+// ============================================================
+// ZOOM CONTROLS
+// ============================================================
+function updateZoomLabel() {
+  document.getElementById('zoom-label').textContent = currentZoom.toFixed(1) + 'x';
+}
+
+document.getElementById('zoom-in').addEventListener('click', () => {
+  if (!gameScene) return;
+  currentZoom = Math.min(MAX_ZOOM, Math.round((currentZoom + 0.2) * 10) / 10);
+  gameScene.cameras.main.setZoom(currentZoom);
+  updateZoomLabel();
+});
+
+document.getElementById('zoom-out').addEventListener('click', () => {
+  if (!gameScene) return;
+  currentZoom = Math.max(MIN_ZOOM, Math.round((currentZoom - 0.2) * 10) / 10);
+  gameScene.cameras.main.setZoom(currentZoom);
+  updateZoomLabel();
+});
+
+// ============================================================
+// WINDOW RESIZE
+// ============================================================
+window.addEventListener('resize', () => {
+  if (!game) return;
+  const sidebarW = 320;
+  const infoBarH = 36;
+  const w = Math.max(800, window.innerWidth - sidebarW);
+  const h = Math.max(500, window.innerHeight - infoBarH);
+  game.scale.resize(w, h);
+
+  // Resize day/night overlay
+  if (gameScene && gameScene.dayNightOverlay) {
+    gameScene.dayNightOverlay.setSize(w + 200, h + 200);
+    gameScene.dayNightOverlay.setPosition(w / 2, h / 2);
+  }
+});
+
+// ============================================================
+// PHASER CONFIG
+// ============================================================
 const sidebarW = 320;
 const infoBarH = 36;
 const gameW = Math.max(800, window.innerWidth - sidebarW);
@@ -473,6 +776,7 @@ function connectWS() {
 
     worldState = data;
     updateClock(data.clock);
+    updateDayNight(data.clock.hour + data.clock.minute / 60);
     updateAgentList(data.agents || []);
 
     for (const evt of (data.recent_events || [])) {
@@ -481,13 +785,13 @@ function connectWS() {
       lastEvents.add(key);
       addEventToFeed(evt);
 
-      // Flash speech on Phaser label
+      // Show speech bubble on map
       if (evt.type === 'message' && evt.description) {
         const match = evt.description.match(/^(.+?):\s(.+)$/);
-        if (match && agentSprites[match[1]]) {
-          const e = agentSprites[match[1]];
-          const msg = match[2].length > 40 ? match[2].substring(0, 40) + '...' : match[2];
-          e.label.setText(getInitials(match[1]) + ': ' + msg);
+        if (match && gameScene) {
+          const agentName = match[1];
+          const msg = match[2].length > 60 ? match[2].substring(0, 60) + '...' : match[2];
+          gameScene.showSpeechBubble(agentName, msg);
         }
       }
     }
@@ -506,10 +810,11 @@ function updateAgentList(agents) {
   list.innerHTML = '';
   for (const a of agents) {
     const li = document.createElement('li');
+    li.dataset.agent = a.name;
+    if (a.name === selectedAgent) li.classList.add('selected');
+
     li.onclick = () => {
-      if (gameScene?.player) {
-        gameScene.player.setPosition(a.x * TILE_W + TILE_W / 2, a.y * TILE_W + TILE_W);
-      }
+      if (gameScene) gameScene.selectAgent(a.name);
     };
 
     const portrait = document.createElement('canvas');
