@@ -78,6 +78,8 @@
   .ev-emote { color: #fdcb6e; font-style: italic; }
   .ev-move { color: #55efc4; }
   .ev-type { color: #ff6b6b; font-weight: 600; }
+  .ev-world { color: #e17055; font-weight: bold; }
+  .ev-whisper { color: #a29bfe; font-style: italic; }
 
   #relationships { max-height: 130px; overflow-y: auto; font-size: 11px; }
 
@@ -372,16 +374,18 @@ class WorldScene extends Phaser.Scene {
     updateAgentSprites();
   }
 
-  getCharKey(agentName) {
-    if (!(agentName in agentSpriteAssign)) {
+  getCharKey(agentName, spriteIndex) {
+    if (spriteIndex !== undefined && spriteIndex >= 0) {
+      agentSpriteAssign[agentName] = spriteIndex % CHAR_SPRITES.length;
+    } else if (!(agentName in agentSpriteAssign)) {
       agentSpriteAssign[agentName] = spriteAssignIndex % CHAR_SPRITES.length;
       spriteAssignIndex++;
     }
     return 'char_' + CHAR_SPRITES[agentSpriteAssign[agentName]];
   }
 
-  addAgent(name, x, y) {
-    const charKey = this.getCharKey(name);
+  addAgent(name, x, y, spriteIndex) {
+    const charKey = this.getCharKey(name, spriteIndex);
     const px = x * TILE_W + TILE_W / 2;
     const py = y * TILE_W + TILE_W;
 
@@ -530,7 +534,7 @@ function updateAgentSprites() {
     active.add(agent.name);
     let e = agentSprites[agent.name];
     if (!e) {
-      gameScene.addAgent(agent.name, agent.x, agent.y);
+      gameScene.addAgent(agent.name, agent.x, agent.y, agent.sprite_index);
       e = agentSprites[agent.name];
     }
 
@@ -852,6 +856,8 @@ function addEventToFeed(evt) {
   if (evt.type === 'message') div.innerHTML = `<span class="ev-msg">${d}</span>`;
   else if (evt.type === 'emote') div.innerHTML = `<span class="ev-emote">${d}</span>`;
   else if (evt.type === 'move') div.innerHTML = `<span class="ev-move">${d}</span>`;
+  else if (evt.type === 'world_event') div.innerHTML = `<span class="ev-world">${d}</span>`;
+  else if (evt.type === 'whisper') div.innerHTML = `<span class="ev-whisper">${d} (whispered)</span>`;
   else div.innerHTML = `<span class="ev-type">[${evt.type}]</span> ${d}`;
   feed.appendChild(div);
   feed.scrollTop = feed.scrollHeight;

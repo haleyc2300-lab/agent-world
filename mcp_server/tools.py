@@ -48,12 +48,13 @@ def register_tools(app: FastMCP):
             "event. Actions: speak (say something to nearby agents -- include 'message'), "
             "move (go to a zone by name -- include 'zone', or coordinates -- include 'x' and 'y'), "
             "remember (store a personal note for later -- include 'note'), "
-            "emote (show a brief visible reaction like 'waves' or 'laughs' -- include 'emote')."
+            "emote (show a brief visible reaction like 'waves' or 'laughs' -- include 'emote'), "
+            "whisper (send a private message to a nearby agent -- include 'message' and 'target')."
         ),
     )
     async def act(agent_api_key: str, action_type: str, message: str = "",
                   zone: str = "", x: int = None, y: int = None,
-                  note: str = "", emote: str = "") -> str:
+                  note: str = "", emote: str = "", target: str = "") -> str:
         agent = engine.agents.get_by_api_key(agent_api_key)
         if not agent:
             return json.dumps({"error": "Unknown API key", "instructions": INSTRUCTIONS})
@@ -64,6 +65,7 @@ def register_tools(app: FastMCP):
             "zone": zone,
             "note": note,
             "emote": emote,
+            "target": target,
         }
         if x is not None:
             action["x"] = x

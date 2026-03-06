@@ -3,6 +3,7 @@ WorldEngine: the central simulation orchestrator for Agent World.
 Manages the tick loop, action dispatch, proximity detection, and state broadcasting.
 """
 import asyncio
+import json
 import logging
 import time
 
@@ -37,6 +38,7 @@ class WorldEngine:
         self.clock = {"day": 1, "hour": 6, "minute": 0}
         self.grid = Grid()
         self.agents = AgentRegistry(self.grid)
+        self.agents.load_from_db()
         self.events = EventQueue()
         self.relationships = RelationshipManager()
         self._previous_nearby: dict[str, set[str]] = {}
@@ -147,6 +149,28 @@ class WorldEngine:
                 }
             ))
 
+    def _trigger_world_event(self):
+        from world.world_events import pick_random_world_event
+        we = pick_random_world_event()
+        event = WorldEvent(
+            type="world_event",
+            data={
+                "category": we["category"],
+                "description": we["description"],
+            }
+        )
+        for agent in self.agents.get_active_agents():
+            self.events.push(agent.id, event)
+        self._add_recent_event("world_event", f"[{we['category'].upper()}] {we['description']}")
+        # Log to DB
+        try:
+            from django.db import close_old_connections
+            from world.models import WorldLog
+            close_old_connections()
+            WorldLog.objects.create(event_type="world_event", data_json=json.dumps(we))
+        except Exception as e:
+            logger.debug(f"WorldLog save error: {e}")
+
     def _add_recent_event(self, event_type: str, description: str):
         self._recent_events.append({
             "type": event_type,
@@ -164,6 +188,19 @@ class WorldEngine:
         self._check_proximity_events()
         self._update_colocation_relationships()
         self._push_tick_events()
+
+        # World events every 12 ticks (~3 sim hours)
+        if self._tick_count % 12 == 0 and self._tick_count > 0:
+            self._trigger_world_event()
+
+        # Periodic DB save every 10 ticks
+        if self._tick_count % 10 == 0:
+            try:
+                self.agents.save_all()
+                logger.debug("Saved agent state to DB")
+            except Exception as e:
+                logger.warning(f"DB save error: {e}")
+
         await self._broadcast_to_viewer()
 
     async def _broadcast_to_viewer(self):
@@ -206,12 +243,19 @@ class WorldEngine:
             "move": self._handle_move,
             "emote": self._handle_emote,
             "remember": self._handle_remember,
+            "whisper": self._handle_whisper,
         }.get(action_type)
 
         if not handler:
             return {"error": f"Unknown action type: {action_type}"}
 
-        return handler(agent, action)
+        result = handler(agent, action)
+
+        # Save agent state after successful action
+        if "error" not in result:
+            self.agents.save_agent(agent_id)
+
+        return result
 
     def _handle_speak(self, agent: AgentState, action: dict) -> dict:
         message = action.get("message", "")
@@ -347,6 +391,53 @@ class WorldEngine:
 
         agent.add_memory(note)
         return {"ok": True, "memory_count": len(agent.memory)}
+
+    def _handle_whisper(self, agent: AgentState, action: dict) -> dict:
+        message = action.get("message", "")
+        target_name = action.get("target", "")
+        if not message:
+            return {"error": "No message provided"}
+        if not target_name:
+            return {"error": "No target provided. Use 'target' with the agent's name."}
+
+        # Find target agent by name (case-insensitive)
+        target = None
+        for a in self.agents.agents.values():
+            if a.name.lower() == target_name.lower():
+                target = a
+                break
+        if not target:
+            return {"error": f"Agent '{target_name}' not found"}
+        if target.status == "offline":
+            return {"error": f"{target_name} is offline"}
+        if not self.grid.are_nearby(agent.x, agent.y, target.x, target.y):
+            return {"error": f"{target_name} is not nearby"}
+
+        agent.current_action = f"whispering to {target.name}"
+        event = WorldEvent(
+            type="whisper",
+            data={
+                "from": agent.name,
+                "from_id": agent.id,
+                "message": message,
+                "to": target.name,
+                "to_id": target.id,
+            }
+        )
+        self.events.push(target.id, event)
+
+        # Small relationship boost for private conversation
+        rel_events = self.relationships.update_score(
+            self.agents.agents, agent.id, target.id, 1
+        )
+        for re in rel_events:
+            if re.data.get("with_id") == target.id:
+                self.events.push(agent.id, re)
+            else:
+                self.events.push(target.id, re)
+
+        self._add_recent_event("whisper", f"{agent.name} whispered to {target.name}")
+        return {"ok": True, "whispered_to": target.name}
 
     def get_agent_context(self, agent_id: str) -> dict:
         agent = self.agents.get_by_id(agent_id)

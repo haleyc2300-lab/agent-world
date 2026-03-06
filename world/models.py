@@ -6,14 +6,15 @@ import uuid
 
 
 class AgentRecord(models.Model):
-    agent_id = models.UUIDField(primary_key=True, default=uuid.uuid4)
-    api_key = models.UUIDField(unique=True, db_index=True)
+    agent_id = models.CharField(max_length=255, primary_key=True)
+    api_key = models.CharField(max_length=255, unique=True, db_index=True)
     name = models.CharField(max_length=100)
     x = models.IntegerField(default=0)
     y = models.IntegerField(default=0)
     status = models.CharField(max_length=20, default="offline")
     relationships_json = models.TextField(default="{}")
     memory_json = models.TextField(default="[]")
+    sprite_index = models.IntegerField(default=-1)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

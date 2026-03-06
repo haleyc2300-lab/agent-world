@@ -133,6 +133,10 @@ class AgentWorldClient:
         """Get relationship scores."""
         return self._call_tool("get_relationships", {})
 
+    def whisper(self, target: str, message: str) -> dict:
+        """Send a private message to a nearby agent."""
+        return self.act("whisper", message=message, target=target)
+
 
 if __name__ == "__main__":
     # Example usage

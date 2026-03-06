@@ -2,6 +2,7 @@
 Management command to start Agent World.
 Runs Django ASGI (Daphne) + MCP server + tick loop in one process.
 """
+import atexit
 import asyncio
 import logging
 import os
@@ -56,6 +57,9 @@ class Command(BaseCommand):
                 logger.debug(f"Broadcast error: {e}")
 
         engine.set_broadcast_callback(broadcast_to_viewers)
+
+        # Save all agent state on shutdown
+        atexit.register(lambda: engine.agents.save_all())
 
         # Run MCP server + tick loop in a background thread
         def run_async_services():
