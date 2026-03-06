@@ -35,15 +35,13 @@ class AgentState:
             "current_action": self.current_action,
             "zone": self.zone,
             "sprite_index": self.sprite_index,
+            "relationships": dict(self.relationships),
         }
 
     def to_full(self) -> dict:
         return {
             **self.to_summary(),
             "memory": self.memory[-20:],
-            "relationships": {
-                k: v for k, v in self.relationships.items()
-            },
         }
 
     def add_memory(self, note: str):

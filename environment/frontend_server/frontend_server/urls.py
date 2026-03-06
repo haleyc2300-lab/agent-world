@@ -27,10 +27,20 @@ def api_world_state(request):
     return HttpResponse(json.dumps(state), content_type="application/json")
 
 
+def api_health(request):
+    """Health check endpoint."""
+    import json
+    from world.engine import WorldEngine
+    engine = WorldEngine.get_instance()
+    health = engine.get_health()
+    return HttpResponse(json.dumps(health), content_type="application/json")
+
+
 urlpatterns = [
     # Agent World viewer
     path('', viewer_page, name='viewer'),
     path('api/world_state/', api_world_state, name='world_state'),
+    path('api/health/', api_health, name='health'),
 
     # Original Smallville routes
     path('smallville/', translator_views.landing, name='landing'),

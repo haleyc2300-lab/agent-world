@@ -39,7 +39,7 @@ AGENTS = {
             "This place is so lovely!",
             "I should explore more of the town.",
         ],
-        "move_chance": 0.05,
+        "move_chance": 0.1,
         "speak_chance": 0.9,
     },
     "Rex": {
@@ -54,7 +54,7 @@ AGENTS = {
             "People need to learn boundaries.",
             "At least the coffee here is decent.",
         ],
-        "move_chance": 0.03,
+        "move_chance": 0.08,
         "speak_chance": 0.7,
     },
     "Luna": {
@@ -69,7 +69,7 @@ AGENTS = {
             "I sense something changing in the world.",
             "Time moves differently here, don't you think?",
         ],
-        "move_chance": 0.15,
+        "move_chance": 0.12,
         "speak_chance": 0.8,
     },
 }
@@ -86,6 +86,13 @@ def run_agent(name: str, config: dict, results: dict):
     start_zone = "Hobbs Cafe"
     client.act("move", zone=start_zone)
     print(f"[{name}] Starting at {start_zone}")
+
+    # Initial greeting after arriving
+    time.sleep(2)
+    msg = random.choice(config["greetings"])
+    client.act("speak", message=msg)
+    action_count += 1
+    print(f"[{name}] says: {msg}")
 
     try:
         while time.time() - start_time < DURATION:

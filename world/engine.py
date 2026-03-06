@@ -35,6 +35,7 @@ class WorldEngine:
         return cls._instance
 
     def __init__(self):
+        self._start_time = time.time()
         self.clock = {"day": 1, "hour": 6, "minute": 0}
         self.grid = Grid()
         self.agents = AgentRegistry(self.grid)
@@ -45,6 +46,7 @@ class WorldEngine:
         self._recent_events: list[dict] = []  # last 50 events for viewer
         self._tick_count = 0
         self._broadcast_callback = None
+        self._action_timestamps: dict[str, list[float]] = {}
 
     def set_broadcast_callback(self, callback):
         """Set the callback for broadcasting state to WebSocket viewers."""
@@ -209,6 +211,7 @@ class WorldEngine:
             await self._broadcast_callback(state)
 
     def get_viewer_state(self) -> dict:
+        id_to_name = {a.id: a.name for a in self.agents.agents.values()}
         return {
             "type": "world_state",
             "clock": self.clock.copy(),
@@ -217,6 +220,7 @@ class WorldEngine:
             "all_agents": [a.to_summary() for a in self.agents.agents.values()],
             "recent_events": self._recent_events[-20:],
             "sector_names": self.grid.sector_names,
+            "id_to_name": id_to_name,
         }
 
     async def run_tick_loop(self):
@@ -228,9 +232,25 @@ class WorldEngine:
                 logger.exception(f"Tick error: {e}")
             await asyncio.sleep(10)
 
+    # --- Rate Limiting ---
+
+    def _check_rate_limit(self, agent_id: str) -> dict | None:
+        now = time.time()
+        timestamps = self._action_timestamps.get(agent_id, [])
+        timestamps = [t for t in timestamps if now - t < 10]
+        self._action_timestamps[agent_id] = timestamps
+        if len(timestamps) >= 10:
+            return {"error": "Rate limit exceeded: max 10 actions per 10 seconds"}
+        timestamps.append(now)
+        return None
+
     # --- Action Handlers ---
 
     def handle_action(self, agent_id: str, action: dict) -> dict:
+        rate_error = self._check_rate_limit(agent_id)
+        if rate_error:
+            return rate_error
+
         action_type = action.get("type", "")
         agent = self.agents.get_by_id(agent_id)
         if not agent:
@@ -438,6 +458,16 @@ class WorldEngine:
 
         self._add_recent_event("whisper", f"{agent.name} whispered to {target.name}")
         return {"ok": True, "whispered_to": target.name}
+
+    def get_health(self) -> dict:
+        return {
+            "status": "ok",
+            "uptime_seconds": round(time.time() - self._start_time),
+            "tick_count": self._tick_count,
+            "active_agents": len(self.agents.get_active_agents()),
+            "total_agents": len(self.agents.agents),
+            "clock": self.clock.copy(),
+        }
 
     def get_agent_context(self, agent_id: str) -> dict:
         agent = self.agents.get_by_id(agent_id)
