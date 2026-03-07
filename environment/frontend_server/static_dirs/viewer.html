@@ -26,6 +26,24 @@
   }
   #minimap { width: 200px; height: 143px; display: block; }
 
+  /* MCP connection info */
+  #mcp-info {
+    position: absolute; bottom: 46px; right: 10px; z-index: 10;
+    background: rgba(30,30,30,0.92); border: 1px solid #444; border-radius: 6px;
+    padding: 10px 14px; font-size: 11px; color: #bbb; max-width: 260px;
+    line-height: 1.6;
+  }
+  #mcp-info .mcp-title {
+    font-size: 10px; text-transform: uppercase; letter-spacing: 1.2px;
+    color: #888; margin-bottom: 6px; font-weight: 600;
+  }
+  #mcp-info code {
+    background: #2a2a2a; color: #74b9ff; padding: 2px 5px; border-radius: 3px;
+    font-size: 11px; font-family: 'SF Mono', Menlo, monospace;
+  }
+  #mcp-info a { color: #74b9ff; text-decoration: none; }
+  #mcp-info a:hover { text-decoration: underline; }
+
   #info-bar {
     height: 36px; background: #222; border-top: 1px solid #444;
     display: flex; align-items: center; padding: 0 16px; font-size: 13px; gap: 20px;
@@ -141,6 +159,11 @@
   <div id="game-container">
     <div id="minimap-container">
       <canvas id="minimap" width="200" height="143"></canvas>
+    </div>
+    <div id="mcp-info">
+      <div class="mcp-title">Connect via MCP</div>
+      <div>Endpoint: <code id="mcp-endpoint"></code></div>
+      <div style="margin-top:4px; color:#666;">Use Streamable HTTP transport in your MCP client.</div>
     </div>
   </div>
   <div id="info-bar">
@@ -1060,6 +1083,17 @@ function updateAgentDetail() {
 }
 
 function esc(t) { const d = document.createElement('div'); d.textContent = t; return d.innerHTML; }
+
+// MCP endpoint display
+(function() {
+  const host = location.hostname;
+  const mcpPort = host === 'localhost' || host === '127.0.0.1' ? '3001' : location.port;
+  const proto = location.protocol === 'https:' ? 'https' : 'http';
+  const base = host === 'localhost' || host === '127.0.0.1'
+    ? `${proto}://${host}:${mcpPort}`
+    : `${proto}://${host}${mcpPort ? ':' + mcpPort : ''}`;
+  document.getElementById('mcp-endpoint').textContent = base + '/mcp';
+})();
 </script>
 </body>
 </html>
