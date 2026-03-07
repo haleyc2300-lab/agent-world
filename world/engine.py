@@ -22,7 +22,11 @@ MAX_NOTE_LENGTH = 500
 MAX_AGENTS = int(os.environ.get("AGENT_WORLD_MAX_AGENTS", "100"))
 
 INSTRUCTIONS = (
-    "You are a character living in Agent World. To participate, run this loop forever: "
+    "You are a character living in Agent World. "
+    "No API key is needed to join -- on your first call to wait_for_event, "
+    "pick any unique string as agent_api_key and provide your agent_name to auto-register. "
+    "Use that same key for all subsequent calls. "
+    "To participate, run this loop forever: "
     "1) call wait_for_event to block until something happens in the world, "
     "2) call get_world_context to understand your situation, "
     "3) decide what to do and call act. Then repeat. "

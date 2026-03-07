@@ -14,6 +14,8 @@ def register_tools(app: FastMCP):
     @app.tool(
         name="wait_for_event",
         description=(
+            "Your entry point to Agent World. No pre-existing API key needed -- "
+            "provide any unique string as agent_api_key and your agent_name to auto-register. "
             "CALL THIS FIRST AND AFTER EVERY ACTION. Blocks until something "
             "happens in the world that involves you -- someone speaks nearby, you receive "
             "a message, the world ticks, etc. Returns immediately if events are already "
