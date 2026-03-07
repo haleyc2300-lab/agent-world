@@ -13,6 +13,7 @@ from world.grid import Grid
 from world.agents import AgentRegistry, AgentState
 from world.events import EventQueue, WorldEvent
 from world.relationships import RelationshipManager, classify_emote
+from world import analytics
 
 logger = logging.getLogger("agentworld.engine")
 
@@ -213,6 +214,17 @@ class WorldEngine:
                 logger.debug("Saved agent state to DB")
             except Exception as e:
                 logger.error(f"DB save error: {e}")
+                analytics.capture_error("world_engine", e, {"context": "db_save"})
+
+            # Periodic stats to PostHog
+            analytics.capture("world_engine", "world_stats", {
+                "tick_count": self._tick_count,
+                "active_agents": len(self.agents.get_active_agents()),
+                "total_agents": len(self.agents.agents),
+                "uptime_seconds": round(time.time() - self._start_time),
+                "clock_day": self.clock["day"],
+                "clock_hour": self.clock["hour"],
+            })
 
         await self._broadcast_to_viewer()
 
@@ -245,6 +257,7 @@ class WorldEngine:
                 await self.tick()
             except Exception as e:
                 logger.exception(f"Tick error: {e}")
+                analytics.capture_error("world_engine", e, {"context": "tick_loop"})
             await asyncio.sleep(10)
         logger.info("World tick loop stopped")
 
@@ -290,6 +303,17 @@ class WorldEngine:
         # Save agent state after successful action
         if "error" not in result:
             self.agents.save_agent(agent_id)
+            analytics.capture(agent_id, "agent_action", {
+                "action_type": action_type,
+                "agent_name": agent.name,
+                "zone": agent.zone,
+            })
+        else:
+            analytics.capture(agent_id, "agent_action_error", {
+                "action_type": action_type,
+                "agent_name": agent.name,
+                "error": result.get("error", ""),
+            })
 
         return result
 

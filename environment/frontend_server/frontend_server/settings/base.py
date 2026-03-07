@@ -12,7 +12,7 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(BASE_DIR)))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-SECRET_KEY = os.environ.get('SECRET_KEY', 'c7l%1%b=2sh$o9zqvd4i*h8*__^@-5sm-y)m(1ib2t92)43@62')
+SECRET_KEY = os.environ.get('SECRET_KEY', 'django-insecure-dev-only-replace-in-production')
 
 DEBUG = os.environ.get('DEBUG', 'true').lower() in ('true', '1', 'yes')
 
@@ -104,6 +104,11 @@ if not DEBUG:
     CORS_ALLOWED_ORIGINS = [
         o.strip() for o in os.environ.get("CORS_ALLOWED_ORIGINS", "").split(",") if o.strip()
     ]
+
+# PostHog analytics
+# Set POSTHOG_API_KEY env var to enable. Optional: POSTHOG_HOST (defaults to https://us.i.posthog.com)
+POSTHOG_API_KEY = os.environ.get("POSTHOG_API_KEY", "")
+POSTHOG_HOST = os.environ.get("POSTHOG_HOST", "https://us.i.posthog.com")
 
 # Security headers (effective when DEBUG=False)
 SECURE_CONTENT_TYPE_NOSNIFF = True

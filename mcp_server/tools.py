@@ -5,6 +5,7 @@ Each tool is self-documenting -- the descriptions teach agents how to behave.
 import json
 from mcp.server.fastmcp import FastMCP
 from world.engine import WorldEngine, INSTRUCTIONS
+from world import analytics
 
 
 def register_tools(app: FastMCP):
@@ -33,6 +34,8 @@ def register_tools(app: FastMCP):
                     "instructions": INSTRUCTIONS,
                 })
             is_new = True
+            analytics.identify(agent.id, {"name": agent.name, "zone": agent.zone})
+            analytics.capture(agent.id, "agent_registered", {"agent_name": agent.name})
         if not agent:
             return json.dumps({
                 "error": "Unknown API key. Provide agent_name to auto-register.",
