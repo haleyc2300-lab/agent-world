@@ -3,6 +3,7 @@ Agent state and registration for Agent World.
 """
 import json
 import logging
+import threading
 import uuid
 import time
 from dataclasses import dataclass, field
@@ -54,6 +55,7 @@ class AgentRegistry:
     """Manages agent lifecycle."""
 
     def __init__(self, grid):
+        self._lock = threading.Lock()
         self.agents: dict[str, AgentState] = {}  # agent_id -> AgentState
         self._key_to_id: dict[str, str] = {}  # api_key -> agent_id
         self._grid = grid
@@ -77,6 +79,8 @@ class AgentRegistry:
                     status="offline",
                     zone=zone,
                     sprite_index=record.sprite_index,
+                    current_action=record.current_action or None,
+                    last_seen=record.last_seen or time.time(),
                     memory=json.loads(record.memory_json or "[]"),
                     relationships=json.loads(record.relationships_json or "{}"),
                 )
@@ -104,46 +108,63 @@ class AgentRegistry:
                     "y": agent.y,
                     "status": agent.status,
                     "sprite_index": agent.sprite_index,
+                    "current_action": agent.current_action or "",
+                    "last_seen": agent.last_seen,
                     "relationships_json": json.dumps(agent.relationships),
                     "memory_json": json.dumps(agent.memory),
                 },
             )
         except Exception as e:
-            logger.warning(f"Could not save agent {agent.name}: {e}")
+            logger.error(f"Could not save agent {agent.name}: {e}")
 
     def save_all(self):
         """Persist all agents to database."""
-        from django.db import close_old_connections
+        from django.db import close_old_connections, transaction
         close_old_connections()
-        for agent_id in list(self.agents.keys()):
-            self.save_agent(agent_id)
+        try:
+            with transaction.atomic():
+                for agent_id in list(self.agents.keys()):
+                    self.save_agent(agent_id)
+        except Exception as e:
+            logger.error(f"Failed to save all agents: {e}")
 
-    def register(self, name: str, api_key: str | None = None) -> AgentState:
-        if api_key and api_key in self._key_to_id:
-            return self.reconnect(api_key)
+    def register(self, name: str, api_key: str | None = None, max_agents: int = 100) -> AgentState | None:
+        with self._lock:
+            if api_key and api_key in self._key_to_id:
+                return self.reconnect(api_key)
 
-        agent_id = str(uuid.uuid4())
-        if not api_key:
-            api_key = str(uuid.uuid4())
+            if len(self.agents) >= max_agents:
+                logger.warning(f"Max agent limit ({max_agents}) reached, rejecting registration for '{name}'")
+                return None
 
-        sprite_index = len(self.agents)
-        x, y = self._grid.get_random_spawn_position()
-        zone = self._grid.get_sector(x, y)
+            agent_id = str(uuid.uuid4())
+            if not api_key:
+                api_key = str(uuid.uuid4())
 
-        agent = AgentState(
-            id=agent_id,
-            name=name,
-            api_key=api_key,
-            x=x,
-            y=y,
-            zone=zone,
-            sprite_index=sprite_index,
-        )
-        self.agents[agent_id] = agent
-        self._key_to_id[api_key] = agent_id
+            # Validate name
+            name = name[:50].strip()
+            if not name:
+                return None
 
-        # Persist to DB
+            sprite_index = len(self.agents)
+            x, y = self._grid.get_random_spawn_position()
+            zone = self._grid.get_sector(x, y)
+
+            agent = AgentState(
+                id=agent_id,
+                name=name,
+                api_key=api_key,
+                x=x,
+                y=y,
+                zone=zone,
+                sprite_index=sprite_index,
+            )
+            self.agents[agent_id] = agent
+            self._key_to_id[api_key] = agent_id
+
+        # Persist to DB (outside lock to avoid holding lock during I/O)
         self.save_agent(agent_id)
+        logger.info(f"Registered agent '{name}' (id={agent_id})")
 
         return agent
 

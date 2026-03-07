@@ -1,0 +1,8 @@
+environment/frontend_server/storage/
+environment/frontend_server/compressed_storage/
+environment/frontend_server/temp_storage/
+reverie/
+.git/
+__pycache__/
+*.pyc
+*.sqlite3

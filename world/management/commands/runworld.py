@@ -58,9 +58,6 @@ class Command(BaseCommand):
 
         engine.set_broadcast_callback(broadcast_to_viewers)
 
-        # Save all agent state on shutdown
-        atexit.register(lambda: engine.agents.save_all())
-
         # Run MCP server + tick loop in a background thread
         def run_async_services():
             loop = asyncio.new_event_loop()
@@ -77,8 +74,16 @@ class Command(BaseCommand):
 
             loop.run_until_complete(start_mcp())
 
-        mcp_thread = threading.Thread(target=run_async_services, daemon=True)
+        mcp_thread = threading.Thread(target=run_async_services)
         mcp_thread.start()
+
+        def shutdown(signum=None, frame=None):
+            logger.info("Shutdown signal received, saving state...")
+            engine.request_shutdown()
+            engine.agents.save_all()
+            logger.info("Agent state saved.")
+
+        signal.signal(signal.SIGTERM, shutdown)
 
         # Run Daphne on the main thread
         from daphne.cli import CommandLineInterface
@@ -96,3 +101,5 @@ class Command(BaseCommand):
             CommandLineInterface().run(sys.argv[1:])
         except KeyboardInterrupt:
             self.stdout.write("\nShutting down...")
+            shutdown()
+            mcp_thread.join(timeout=5)

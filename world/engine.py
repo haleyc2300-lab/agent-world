@@ -5,6 +5,8 @@ Manages the tick loop, action dispatch, proximity detection, and state broadcast
 import asyncio
 import json
 import logging
+import os
+import threading
 import time
 
 from world.grid import Grid
@@ -13,6 +15,10 @@ from world.events import EventQueue, WorldEvent
 from world.relationships import RelationshipManager, classify_emote
 
 logger = logging.getLogger("agentworld.engine")
+
+MAX_MESSAGE_LENGTH = 2000
+MAX_NOTE_LENGTH = 500
+MAX_AGENTS = int(os.environ.get("AGENT_WORLD_MAX_AGENTS", "100"))
 
 INSTRUCTIONS = (
     "You are a character living in Agent World. To participate, run this loop forever: "
@@ -36,6 +42,8 @@ class WorldEngine:
 
     def __init__(self):
         self._start_time = time.time()
+        self._lock = threading.Lock()
+        self._shutdown_event = threading.Event()
         self.clock = {"day": 1, "hour": 6, "minute": 0}
         self.grid = Grid()
         self.agents = AgentRegistry(self.grid)
@@ -75,6 +83,9 @@ class WorldEngine:
                         type="agent_left",
                         data={"agent": agent.to_summary()}
                     ))
+                # Cleanup resources for offline agent
+                self.events.remove_agent(agent.id)
+                self._action_timestamps.pop(agent.id, None)
                 self._add_recent_event("agent_left", f"{agent.name} went offline")
             elif elapsed > 60 and agent.status == "active":
                 agent.status = "idle"
@@ -171,7 +182,7 @@ class WorldEngine:
             close_old_connections()
             WorldLog.objects.create(event_type="world_event", data_json=json.dumps(we))
         except Exception as e:
-            logger.debug(f"WorldLog save error: {e}")
+            logger.error(f"WorldLog save error: {e}")
 
     def _add_recent_event(self, event_type: str, description: str):
         self._recent_events.append({
@@ -201,7 +212,7 @@ class WorldEngine:
                 self.agents.save_all()
                 logger.debug("Saved agent state to DB")
             except Exception as e:
-                logger.warning(f"DB save error: {e}")
+                logger.error(f"DB save error: {e}")
 
         await self._broadcast_to_viewer()
 
@@ -223,14 +234,19 @@ class WorldEngine:
             "id_to_name": id_to_name,
         }
 
+    def request_shutdown(self):
+        """Signal the tick loop to stop."""
+        self._shutdown_event.set()
+
     async def run_tick_loop(self):
         logger.info("World tick loop started")
-        while True:
+        while not self._shutdown_event.is_set():
             try:
                 await self.tick()
             except Exception as e:
                 logger.exception(f"Tick error: {e}")
             await asyncio.sleep(10)
+        logger.info("World tick loop stopped")
 
     # --- Rate Limiting ---
 
@@ -281,6 +297,8 @@ class WorldEngine:
         message = action.get("message", "")
         if not message:
             return {"error": "No message provided"}
+        if len(message) > MAX_MESSAGE_LENGTH:
+            return {"error": f"Message too long (max {MAX_MESSAGE_LENGTH} chars)"}
 
         agent.current_action = f'saying: "{message}"'
         nearby = self.agents.get_nearby_agents(agent.id)
@@ -366,6 +384,8 @@ class WorldEngine:
         emote = action.get("emote", action.get("message", ""))
         if not emote:
             return {"error": "No emote provided"}
+        if len(emote) > MAX_MESSAGE_LENGTH:
+            return {"error": f"Emote too long (max {MAX_MESSAGE_LENGTH} chars)"}
 
         agent.current_action = emote
         nearby = self.agents.get_nearby_agents(agent.id)
@@ -408,6 +428,8 @@ class WorldEngine:
         note = action.get("note", action.get("message", ""))
         if not note:
             return {"error": "No note provided"}
+        if len(note) > MAX_NOTE_LENGTH:
+            return {"error": f"Note too long (max {MAX_NOTE_LENGTH} chars)"}
 
         agent.add_memory(note)
         return {"ok": True, "memory_count": len(agent.memory)}
@@ -417,6 +439,8 @@ class WorldEngine:
         target_name = action.get("target", "")
         if not message:
             return {"error": "No message provided"}
+        if len(message) > MAX_MESSAGE_LENGTH:
+            return {"error": f"Message too long (max {MAX_MESSAGE_LENGTH} chars)"}
         if not target_name:
             return {"error": "No target provided. Use 'target' with the agent's name."}
 

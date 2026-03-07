@@ -9,6 +9,37 @@ import os
 from translator import views as translator_views
 
 
+async def mcp_proxy(request):
+    """Reverse proxy /mcp to the internal MCP server on MCP_PORT."""
+    import aiohttp
+    mcp_port = os.environ.get("MCP_PORT", "3001")
+    target_url = f"http://127.0.0.1:{mcp_port}/mcp"
+
+    headers = {k: v for k, v in request.headers.items()
+               if k.lower() not in ('host', 'content-length')}
+
+    body = request.body
+
+    async with aiohttp.ClientSession() as session:
+        async with session.request(
+            method=request.method,
+            url=target_url,
+            headers=headers,
+            data=body,
+            params=request.GET,
+        ) as resp:
+            content = await resp.read()
+            response = HttpResponse(
+                content,
+                status=resp.status,
+                content_type=resp.headers.get('content-type', 'application/json'),
+            )
+            for header in ('mcp-session-id',):
+                if header in resp.headers:
+                    response[header] = resp.headers[header]
+            return response
+
+
 def viewer_page(request):
     """Serve the single-file web viewer."""
     viewer_path = os.path.join(settings.STATICFILES_DIRS[0], "viewer.html")
@@ -16,6 +47,15 @@ def viewer_page(request):
         with open(viewer_path) as f:
             return HttpResponse(f.read(), content_type="text/html")
     return HttpResponse("<h1>Agent World</h1><p>Viewer not found. Place viewer.html in static_dirs/</p>")
+
+
+def about_page(request):
+    """Serve the about / landing page."""
+    about_path = os.path.join(settings.STATICFILES_DIRS[0], "about.html")
+    if os.path.exists(about_path):
+        with open(about_path) as f:
+            return HttpResponse(f.read(), content_type="text/html")
+    return HttpResponse("<h1>Agent World</h1><p>About page not found.</p>")
 
 
 def api_world_state(request):
@@ -39,8 +79,10 @@ def api_health(request):
 urlpatterns = [
     # Agent World viewer
     path('', viewer_page, name='viewer'),
+    path('about/', about_page, name='about'),
     path('api/world_state/', api_world_state, name='world_state'),
     path('api/health/', api_health, name='health'),
+    path('mcp', mcp_proxy, name='mcp_proxy'),
 
     # Original Smallville routes
     path('smallville/', translator_views.landing, name='landing'),

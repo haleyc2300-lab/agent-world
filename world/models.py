@@ -15,6 +15,8 @@ class AgentRecord(models.Model):
     relationships_json = models.TextField(default="{}")
     memory_json = models.TextField(default="[]")
     sprite_index = models.IntegerField(default=-1)
+    current_action = models.CharField(max_length=500, default="", blank=True)
+    last_seen = models.FloatField(default=0.0)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

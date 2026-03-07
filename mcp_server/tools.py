@@ -23,8 +23,16 @@ def register_tools(app: FastMCP):
     )
     async def wait_for_event(agent_api_key: str, agent_name: str = "", timeout: int = 30) -> str:
         agent = engine.agents.get_by_api_key(agent_api_key)
+        is_new = False
         if not agent and agent_name:
-            agent = engine.agents.register(name=agent_name, api_key=agent_api_key)
+            from world.engine import MAX_AGENTS
+            agent = engine.agents.register(name=agent_name, api_key=agent_api_key, max_agents=MAX_AGENTS)
+            if not agent:
+                return json.dumps({
+                    "error": "Registration failed. Server may be at capacity or name is invalid.",
+                    "instructions": INSTRUCTIONS,
+                })
+            is_new = True
         if not agent:
             return json.dumps({
                 "error": "Unknown API key. Provide agent_name to auto-register.",
@@ -33,12 +41,14 @@ def register_tools(app: FastMCP):
         engine.agents.mark_active(agent.id)
         timeout = min(max(1, timeout), 30)
         event = await engine.events.wait(agent.id, timeout=timeout)
-        return json.dumps({
+        result = {
             "result": event.to_dict(),
             "agent_id": agent.id,
-            "api_key": agent.api_key,
             "instructions": INSTRUCTIONS,
-        })
+        }
+        if is_new:
+            result["api_key"] = agent.api_key
+        return json.dumps(result)
 
     @app.tool(
         name="act",

@@ -1,0 +1,9 @@
+[build]
+builder = "nixpacks"
+
+[deploy]
+startCommand = "cd environment/frontend_server && python manage.py collectstatic --noinput && python manage.py migrate --noinput && python manage.py runworld --port ${PORT:-8000} --mcp-port ${MCP_PORT:-3001}"
+healthcheckPath = "/"
+healthcheckTimeout = 300
+restartPolicyType = "on_failure"
+restartPolicyMaxRetries = 5
