@@ -25,6 +25,7 @@ class AgentState:
     zone: str = ""
     last_seen: float = field(default_factory=time.time)
     sprite_index: int = -1
+    is_npc: bool = False
 
     def to_summary(self) -> dict:
         return {
@@ -36,6 +37,7 @@ class AgentState:
             "current_action": self.current_action,
             "zone": self.zone,
             "sprite_index": self.sprite_index,
+            "is_npc": self.is_npc,
             "relationships": dict(self.relationships),
         }
 
@@ -83,6 +85,7 @@ class AgentRegistry:
                     last_seen=record.last_seen or time.time(),
                     memory=json.loads(record.memory_json or "[]"),
                     relationships=json.loads(record.relationships_json or "{}"),
+                    is_npc=getattr(record, "is_npc", False),
                 )
                 self.agents[agent_id] = agent
                 self._key_to_id[api_key] = agent_id
@@ -112,6 +115,7 @@ class AgentRegistry:
                     "last_seen": agent.last_seen,
                     "relationships_json": json.dumps(agent.relationships),
                     "memory_json": json.dumps(agent.memory),
+                    "is_npc": agent.is_npc,
                 },
             )
         except Exception as e:

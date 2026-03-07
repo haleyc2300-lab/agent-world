@@ -51,6 +51,19 @@ class EventQueue:
         except asyncio.TimeoutError:
             return WorldEvent(type="heartbeat")
 
+    def drain(self, agent_id: str) -> list[WorldEvent]:
+        """Return all pending events immediately (non-blocking)."""
+        q = self._queues.get(agent_id)
+        if not q:
+            return []
+        events = []
+        while not q.empty():
+            try:
+                events.append(q.get_nowait())
+            except asyncio.QueueEmpty:
+                break
+        return events
+
     def remove_agent(self, agent_id: str):
         self._queues.pop(agent_id, None)
 

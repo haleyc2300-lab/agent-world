@@ -509,11 +509,17 @@ class WorldScene extends Phaser.Scene {
     agentSprites[name] = {
       sprite, nameLabel, highlight, charKey,
       lastX: x, lastY: y, direction: 'down',
-      speechBubble: null, lastBubbleAction: null
+      speechBubble: null, lastBubbleAction: null,
+      idleBobTween: null, idleScaleTween: null, idleLookTimer: null,
+      isMoving: false, baseY: py
     };
+
+    // Start idle behavior after a short delay
+    this.time.delayedCall(100, () => startIdleBehavior(name));
   }
 
   removeAgent(name) {
+    stopIdleBehavior(name);
     const e = agentSprites[name];
     if (e) {
       e.sprite.destroy();
@@ -531,17 +537,30 @@ class WorldScene extends Phaser.Scene {
     // Remove existing bubble
     if (e.speechBubble) e.speechBubble.destroy();
 
-    const maxW = 220;
-    const padding = 8;
+    const maxW = 300;
+    const padding = 10;
     const tailH = 6;
 
+    // Calculate vertical offset to avoid overlapping nearby agents' bubbles
+    let yOffset = -44;
+    for (const otherName of Object.keys(agentSprites)) {
+      if (otherName === agentName) continue;
+      const other = agentSprites[otherName];
+      if (!other || !other.speechBubble) continue;
+      const dx = Math.abs(e.sprite.x - other.sprite.x);
+      const dy = Math.abs(e.sprite.y - other.sprite.y);
+      if (dx < 120 && dy < 80) {
+        yOffset -= 50;
+      }
+    }
+
     // Create container
-    const container = this.add.container(e.sprite.x, e.sprite.y - 40);
+    const container = this.add.container(e.sprite.x, e.sprite.y + yOffset);
     container.setDepth(5);
 
     // Measure text
     const txt = this.add.text(0, 0, text, {
-      font: '11px sans-serif',
+      font: '12px sans-serif',
       fill: '#222222',
       wordWrap: { width: maxW - padding * 2 },
       lineSpacing: 2
@@ -556,6 +575,9 @@ class WorldScene extends Phaser.Scene {
     bg.fillRoundedRect(-bw/2, -bh - tailH, bw, bh, 6);
     // Tail triangle
     bg.fillTriangle(-4, -tailH, 4, -tailH, 0, 0);
+    // Subtle border
+    bg.lineStyle(1, 0xcccccc, 0.6);
+    bg.strokeRoundedRect(-bw/2, -bh - tailH, bw, bh, 6);
 
     txt.setPosition(0, -tailH - padding);
 
@@ -576,6 +598,7 @@ class WorldScene extends Phaser.Scene {
     });
 
     e.speechBubble = container;
+    e.bubbleYOffset = yOffset + 44; // store relative offset for repositioning
   }
 
   selectAgent(name) {
@@ -626,6 +649,70 @@ function getInitials(name) {
   return ((m.shift()?.[1] || '') + (m.pop()?.[1] || '')).toUpperCase();
 }
 
+// ============================================================
+// IDLE BEHAVIOR (bobbing, breathing, look-around)
+// ============================================================
+function startIdleBehavior(name) {
+  const e = agentSprites[name];
+  if (!e || e.isMoving) return;
+
+  // Gentle bobbing (Y oscillation ±2px)
+  if (!e.idleBobTween) {
+    e.idleBobTween = gameScene.tweens.add({
+      targets: e.sprite,
+      y: e.baseY - 2,
+      duration: 2000 + Math.random() * 500,
+      yoyo: true,
+      repeat: -1,
+      ease: 'Sine.easeInOut',
+      onUpdate: () => {
+        e.nameLabel.setPosition(e.sprite.x, e.sprite.y + 18);
+        e.highlight.setPosition(e.sprite.x, e.sprite.y + 8);
+        if (e.speechBubble) e.speechBubble.setPosition(e.sprite.x, e.sprite.y - 44 + (e.bubbleYOffset || 0));
+      }
+    });
+  }
+
+  // Breathing (subtle scale pulse)
+  if (!e.idleScaleTween) {
+    e.idleScaleTween = gameScene.tweens.add({
+      targets: e.sprite,
+      scaleX: 1.02, scaleY: 1.02,
+      duration: 3000 + Math.random() * 500,
+      yoyo: true,
+      repeat: -1,
+      ease: 'Sine.easeInOut'
+    });
+  }
+
+  // Random look-around
+  if (!e.idleLookTimer) {
+    const scheduleNextLook = () => {
+      const delay = 3000 + Math.random() * 5000;
+      e.idleLookTimer = gameScene.time.delayedCall(delay, () => {
+        if (!agentSprites[name] || e.isMoving) return;
+        const dirs = ['down', 'left', 'right', 'up'];
+        e.direction = dirs[Math.floor(Math.random() * dirs.length)];
+        e.sprite.setTexture(e.charKey, e.direction);
+        scheduleNextLook();
+      });
+    };
+    scheduleNextLook();
+  }
+}
+
+function stopIdleBehavior(name) {
+  const e = agentSprites[name];
+  if (!e) return;
+
+  if (e.idleBobTween) { e.idleBobTween.stop(); e.idleBobTween = null; }
+  if (e.idleScaleTween) { e.idleScaleTween.stop(); e.idleScaleTween = null; }
+  if (e.idleLookTimer) { e.idleLookTimer.remove(); e.idleLookTimer = null; }
+
+  // Reset scale
+  e.sprite.setScale(1, 1);
+}
+
 function updateAgentSprites() {
   if (!gameScene) return;
   const active = new Set();
@@ -645,41 +732,58 @@ function updateAgentSprites() {
     const moved = (dx !== 0 || dy !== 0);
 
     if (moved) {
+      // Stop idle animations and kill any existing movement tweens
+      stopIdleBehavior(agent.name);
+      gameScene.tweens.killTweensOf(e.sprite);
+      gameScene.tweens.killTweensOf(e.highlight);
+      e.isMoving = true;
+
       let dir;
       if (Math.abs(dx) > Math.abs(dy)) dir = dx > 0 ? 'right' : 'left';
       else dir = dy > 0 ? 'down' : 'up';
       e.direction = dir;
 
+      // Distance-proportional duration with easing
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      const duration = Math.max(400, Math.min(1500, dist * 150));
+      const agentName = agent.name;
+
       gameScene.tweens.add({
         targets: [e.sprite, e.highlight],
         x: tx, y: { value: ty, offset: 8 },
-        duration: 500, ease: 'Linear',
+        duration: duration,
+        ease: 'Sine.easeInOut',
         onUpdate: () => {
           e.nameLabel.setPosition(e.sprite.x, e.sprite.y + 18);
           e.highlight.setPosition(e.sprite.x, e.sprite.y + 8);
-          if (e.speechBubble) e.speechBubble.setPosition(e.sprite.x, e.sprite.y - 40);
+          if (e.speechBubble) e.speechBubble.setPosition(e.sprite.x, e.sprite.y - 44 + (e.bubbleYOffset || 0));
+        },
+        onComplete: () => {
+          e.isMoving = false;
+          e.baseY = ty;
+          if (agentSprites[agentName]) {
+            e.sprite.anims.stop();
+            e.sprite.setTexture(e.charKey, e.direction);
+            startIdleBehavior(agentName);
+          }
         }
       });
 
       e.sprite.anims.play(e.charKey + '-' + dir + '-walk', true);
-      gameScene.time.delayedCall(600, () => {
-        if (agentSprites[agent.name]) {
-          e.sprite.anims.stop();
-          e.sprite.setTexture(e.charKey, e.direction);
-        }
-      });
-
       e.lastX = agent.x;
       e.lastY = agent.y;
     } else {
-      if (!e.sprite.anims.isPlaying) {
-        e.sprite.setTexture(e.charKey, e.direction);
+      // Not moving — update base position and ensure idle is running
+      e.baseY = ty;
+      if (!e.idleBobTween) {
+        // No idle running — set position directly and start idle
+        e.sprite.x = tx;
+        e.sprite.y = ty;
+        e.nameLabel.setPosition(tx, ty + 18);
+        e.highlight.setPosition(tx, ty + 8);
+        if (e.speechBubble) e.speechBubble.setPosition(tx, ty - 44 + (e.bubbleYOffset || 0));
+        if (!e.isMoving) startIdleBehavior(agent.name);
       }
-      e.sprite.x = tx;
-      e.sprite.y = ty;
-      e.nameLabel.setPosition(tx, ty + 18);
-      e.highlight.setPosition(tx, ty + 8);
-      if (e.speechBubble) e.speechBubble.setPosition(tx, ty - 40);
     }
 
     // Show speech bubble when current_action changes to speaking
@@ -687,7 +791,7 @@ function updateAgentSprites() {
     if (act.startsWith('saying: "') && act !== e.lastBubbleAction) {
       e.lastBubbleAction = act;
       const msg = act.slice(9, -1); // strip 'saying: "...'
-      const short = msg.length > 60 ? msg.substring(0, 60) + '...' : msg;
+      const short = msg.length > 120 ? msg.substring(0, 120) + '...' : msg;
       gameScene.showSpeechBubble(agent.name, short);
     }
   }
@@ -904,7 +1008,7 @@ function connectWS() {
         const match = evt.description.match(/^(.+?):\s(.+)$/);
         if (match && gameScene) {
           const agentName = match[1];
-          const msg = match[2].length > 60 ? match[2].substring(0, 60) + '...' : match[2];
+          const msg = match[2].length > 120 ? match[2].substring(0, 120) + '...' : match[2];
           gameScene.showSpeechBubble(agentName, msg);
         }
       }

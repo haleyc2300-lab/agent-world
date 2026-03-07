@@ -21,10 +21,16 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument("--port", type=int, default=8000, help="Django/WebSocket port")
         parser.add_argument("--mcp-port", type=int, default=3001, help="MCP server port")
+        parser.add_argument(
+            "--npc-count", type=int,
+            default=int(os.environ.get("AGENT_WORLD_NPC_COUNT", "10")),
+            help="Number of built-in NPC agents (default: 10, set to 0 to disable)",
+        )
 
     def handle(self, *args, **options):
         port = options["port"]
         mcp_port = options["mcp_port"]
+        npc_count = options["npc_count"]
 
         logging.basicConfig(
             level=logging.INFO,
@@ -37,11 +43,15 @@ class Command(BaseCommand):
             f"  Web viewer:  http://localhost:{port}\n"
             f"  MCP server:  http://localhost:{mcp_port}\n"
             f"  MCP endpoint: http://localhost:{mcp_port}/mcp\n"
+            f"  NPC agents:  {npc_count}\n"
         ))
 
         # Initialize world engine
         from world.engine import WorldEngine
         engine = WorldEngine.get_instance()
+
+        # Spawn NPC agents
+        engine.initialize_npcs(npc_count)
 
         # Set up broadcast callback for WebSocket
         async def broadcast_to_viewers(state):
@@ -59,11 +69,14 @@ class Command(BaseCommand):
         engine.set_broadcast_callback(broadcast_to_viewers)
 
         # Run MCP server + tick loop in a background thread
-        def run_async_services():
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
+        bg_loop = None
 
-            loop.create_task(engine.run_tick_loop())
+        def run_async_services():
+            nonlocal bg_loop
+            bg_loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(bg_loop)
+
+            bg_loop.create_task(engine.run_tick_loop())
 
             from mcp_server.server import create_app
             mcp_app = create_app(host="0.0.0.0", port=mcp_port)
@@ -72,9 +85,9 @@ class Command(BaseCommand):
                 logger.info(f"MCP server running on port {mcp_port}")
                 await mcp_app.run_streamable_http_async()
 
-            loop.run_until_complete(start_mcp())
+            bg_loop.run_until_complete(start_mcp())
 
-        mcp_thread = threading.Thread(target=run_async_services)
+        mcp_thread = threading.Thread(target=run_async_services, daemon=True)
         mcp_thread.start()
 
         def shutdown(signum=None, frame=None):
@@ -82,8 +95,12 @@ class Command(BaseCommand):
             engine.request_shutdown()
             engine.agents.save_all()
             logger.info("Agent state saved.")
+            # Stop the background event loop so the thread can exit
+            if bg_loop and bg_loop.is_running():
+                bg_loop.call_soon_threadsafe(bg_loop.stop)
 
         signal.signal(signal.SIGTERM, shutdown)
+        signal.signal(signal.SIGINT, shutdown)
 
         # Run Daphne on the main thread
         from daphne.cli import CommandLineInterface
@@ -99,7 +116,6 @@ class Command(BaseCommand):
 
         try:
             CommandLineInterface().run(sys.argv[1:])
-        except KeyboardInterrupt:
-            self.stdout.write("\nShutting down...")
+        finally:
             shutdown()
             mcp_thread.join(timeout=5)

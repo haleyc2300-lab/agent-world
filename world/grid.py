@@ -60,6 +60,7 @@ class Grid:
         # Load mazes (flat CSV, convert to 2D)
         maze_dir = os.path.join(MATRIX_DIR, "maze")
         collision_raw = _read_csv_flat(os.path.join(maze_dir, "collision_maze.csv"))[0]
+        game_object_raw = _read_csv_flat(os.path.join(maze_dir, "game_object_maze.csv"))[0]
         sector_raw = _read_csv_flat(os.path.join(maze_dir, "sector_maze.csv"))[0]
         arena_raw = _read_csv_flat(os.path.join(maze_dir, "arena_maze.csv"))[0]
         spawn_raw = _read_csv_flat(os.path.join(maze_dir, "spawning_location_maze.csv"))[0]
@@ -89,10 +90,13 @@ class Grid:
             a_row = arena_raw[i:i + w]
             sp_row = spawn_raw[i:i + w]
 
+            go_row = game_object_raw[i:i + w]
+
             collision_row = []
             for j in range(w):
                 x, y = j, row_idx
-                collision_row.append(c_row[j] != "0")
+                # Block tile if collision OR game object (furniture, etc.)
+                collision_row.append(c_row[j] != "0" or go_row[j] != "0")
 
                 sector_name = self._sector_blocks.get(s_row[j], "")
                 arena_name = self._arena_blocks.get(a_row[j], "")
@@ -129,6 +133,34 @@ class Grid:
     def get_arena(self, x: int, y: int) -> str:
         """Get arena key (sector:arena) for a tile position."""
         return self.tile_to_arena.get((x, y), "")
+
+    def is_walkable(self, x: int, y: int) -> bool:
+        """Return True if the tile at (x, y) is within bounds and not blocked."""
+        if x < 0 or x >= self.maze_width or y < 0 or y >= self.maze_height:
+            return False
+        return not self.collision_maze[y][x]
+
+    def find_nearest_walkable(self, x: int, y: int, max_radius: int = 10) -> tuple[int, int] | None:
+        """Find the nearest walkable tile to (x, y) using BFS outward."""
+        if self.is_walkable(x, y):
+            return (x, y)
+        from collections import deque
+        visited = set()
+        queue = deque([(x, y)])
+        visited.add((x, y))
+        while queue:
+            cx, cy = queue.popleft()
+            for dx, dy in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
+                nx, ny = cx + dx, cy + dy
+                if (nx, ny) in visited:
+                    continue
+                if abs(nx - x) > max_radius or abs(ny - y) > max_radius:
+                    continue
+                visited.add((nx, ny))
+                if self.is_walkable(nx, ny):
+                    return (nx, ny)
+                queue.append((nx, ny))
+        return None
 
     def are_nearby(self, x1: int, y1: int, x2: int, y2: int) -> bool:
         """Two positions are nearby if in the same sector."""

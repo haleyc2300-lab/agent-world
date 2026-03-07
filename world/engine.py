@@ -60,6 +60,16 @@ class WorldEngine:
         self._tick_count = 0
         self._broadcast_callback = None
         self._action_timestamps: dict[str, list[float]] = {}
+        self.npc_manager = None
+
+    def initialize_npcs(self, count: int):
+        """Spawn built-in NPC agents."""
+        if count <= 0:
+            return
+        from world.npcs import NPCManager
+        self.npc_manager = NPCManager(count, self)
+        self.npc_manager.spawn_all()
+        logger.info(f"Spawned {count} NPC agents")
 
     def set_broadcast_callback(self, callback):
         """Set the callback for broadcasting state to WebSocket viewers."""
@@ -77,7 +87,7 @@ class WorldEngine:
     def _check_idle_agents(self):
         now = time.time()
         for agent in list(self.agents.agents.values()):
-            if agent.status == "offline":
+            if agent.status == "offline" or agent.is_npc:
                 continue
             elapsed = now - agent.last_seen
             if elapsed > 300 and agent.status != "offline":
@@ -206,6 +216,10 @@ class WorldEngine:
         self._check_proximity_events()
         self._update_colocation_relationships()
         self._push_tick_events()
+
+        # NPC behavior
+        if self.npc_manager:
+            self.npc_manager.tick()
 
         # World events every 12 ticks (~3 sim hours)
         if self._tick_count % 12 == 0 and self._tick_count > 0:
@@ -383,6 +397,13 @@ class WorldEngine:
         # Clamp to grid
         tx = max(0, min(self.grid.maze_width - 1, tx))
         ty = max(0, min(self.grid.maze_height - 1, ty))
+
+        # Collision check: snap to nearest walkable tile if blocked
+        if not self.grid.is_walkable(tx, ty):
+            alt = self.grid.find_nearest_walkable(tx, ty)
+            if alt is None:
+                return {"error": f"Target ({tx}, {ty}) is blocked and no nearby walkable tile found"}
+            tx, ty = alt
 
         # Move agent directly (MVP: instant move)
         agent.x = tx
