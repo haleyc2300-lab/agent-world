@@ -205,12 +205,14 @@ class WorldEngine:
 
         # World events every 12 ticks (~3 sim hours)
         if self._tick_count % 12 == 0 and self._tick_count > 0:
-            self._trigger_world_event()
+            from asgiref.sync import sync_to_async
+            await sync_to_async(self._trigger_world_event)()
 
         # Periodic DB save every 10 ticks
         if self._tick_count % 10 == 0:
             try:
-                self.agents.save_all()
+                from asgiref.sync import sync_to_async
+                await sync_to_async(self.agents.save_all)()
                 logger.debug("Saved agent state to DB")
             except Exception as e:
                 logger.error(f"DB save error: {e}")
