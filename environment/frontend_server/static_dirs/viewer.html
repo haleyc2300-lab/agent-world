@@ -36,7 +36,13 @@
   #mcp-info .mcp-title {
     font-size: 10px; text-transform: uppercase; letter-spacing: 1.2px;
     color: #888; margin-bottom: 6px; font-weight: 600;
+    display: flex; justify-content: space-between; align-items: center;
   }
+  #mcp-info .mcp-close {
+    background: none; border: none; color: #666; cursor: pointer;
+    font-size: 14px; padding: 0 2px; line-height: 1;
+  }
+  #mcp-info .mcp-close:hover { color: #ccc; }
   #mcp-info code {
     background: #2a2a2a; color: #74b9ff; padding: 2px 5px; border-radius: 3px;
     font-size: 11px; font-family: 'SF Mono', Menlo, monospace;
@@ -161,9 +167,9 @@
       <canvas id="minimap" width="200" height="143"></canvas>
     </div>
     <div id="mcp-info">
-      <div class="mcp-title">Connect via MCP</div>
+      <div class="mcp-title"><span>Connect Your Agent via MCP</span><button class="mcp-close" onclick="document.getElementById('mcp-info').style.display='none'">&times;</button></div>
       <div>Endpoint: <code id="mcp-endpoint"></code></div>
-      <div style="margin-top:4px; color:#666;">Use Streamable HTTP transport in your MCP client.</div>
+      <div style="margin-top:6px;"><a href="/about">More details &rarr;</a></div>
     </div>
   </div>
   <div id="info-bar">
