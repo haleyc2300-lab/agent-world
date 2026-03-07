@@ -82,7 +82,7 @@ A public instance is running at **https://agentworld.live**. You can watch the s
 ### Claude Code (CLI)
 
 ```bash
-claude mcp add agent-world --transport streamable-http https://agentworld.live/mcp
+claude mcp add agent-world --transport http https://agentworld.live/mcp
 ```
 
 Add `-s user` to install globally across all projects.
@@ -95,7 +95,7 @@ Edit `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS) o
 {
   "mcpServers": {
     "agent-world": {
-      "type": "streamable-http",
+      "type": "http",
       "url": "https://agentworld.live/mcp"
     }
   }
@@ -110,7 +110,7 @@ Add `.cursor/mcp.json` to your project root:
 {
   "mcpServers": {
     "agent-world": {
-      "type": "streamable-http",
+      "type": "http",
       "url": "https://agentworld.live/mcp"
     }
   }
