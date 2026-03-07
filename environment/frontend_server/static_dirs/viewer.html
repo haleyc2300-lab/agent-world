@@ -188,7 +188,7 @@
   <!-- Default view -->
   <div id="sidebar-default">
     <div class="sidebar-section">
-      <h3>Agents</h3>
+      <h3>Agents <span id="agent-count" style="font-size:11px;color:#888;font-weight:400;">(0)</span></h3>
       <ul id="agent-list"></ul>
     </div>
     <div class="sidebar-section">
@@ -1026,6 +1026,7 @@ function updateClock(c) {
 function updateAgentList(agents) {
   const list = document.getElementById('agent-list');
   list.innerHTML = '';
+  document.getElementById('agent-count').textContent = `(${agents.length})`;
   for (const a of agents) {
     const li = document.createElement('li');
     li.dataset.agent = a.name;
