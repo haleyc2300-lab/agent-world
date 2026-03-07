@@ -90,7 +90,13 @@ class Command(BaseCommand):
         mcp_thread = threading.Thread(target=run_async_services, daemon=True)
         mcp_thread.start()
 
+        _shutting_down = False
+
         def shutdown(signum=None, frame=None):
+            nonlocal _shutting_down
+            if _shutting_down:
+                return
+            _shutting_down = True
             logger.info("Shutdown signal received, saving state...")
             engine.request_shutdown()
             engine.agents.save_all()
@@ -98,6 +104,13 @@ class Command(BaseCommand):
             # Stop the background event loop so the thread can exit
             if bg_loop and bg_loop.is_running():
                 bg_loop.call_soon_threadsafe(bg_loop.stop)
+            # Stop Twisted reactor (Daphne's main loop)
+            try:
+                from twisted.internet import reactor
+                if reactor.running:
+                    reactor.callFromThread(reactor.stop)
+            except Exception:
+                pass
 
         signal.signal(signal.SIGTERM, shutdown)
         signal.signal(signal.SIGINT, shutdown)
@@ -117,5 +130,6 @@ class Command(BaseCommand):
         try:
             CommandLineInterface().run(sys.argv[1:])
         finally:
-            shutdown()
+            if not _shutting_down:
+                shutdown()
             mcp_thread.join(timeout=5)
