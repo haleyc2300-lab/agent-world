@@ -15,6 +15,10 @@ MATRIX_DIR = os.path.join(
     BASE_DIR, "environment", "frontend_server", "static_dirs",
     "assets", "the_ville", "matrix"
 )
+VISUALS_DIR = os.path.join(
+    BASE_DIR, "environment", "frontend_server", "static_dirs",
+    "assets", "the_ville", "visuals"
+)
 
 
 def _read_csv_flat(filepath):
@@ -116,6 +120,9 @@ class Grid:
 
             self.collision_maze.append(collision_row)
 
+        # Also block tiles from Tiled map visual layers (furniture, walls, foreground)
+        self._apply_visual_layer_blocking()
+
         # Build list of sector names for easy access
         self.sector_names = sorted(self.sectors.keys())
 
@@ -125,6 +132,29 @@ class Grid:
             walkable = [(x, y) for (x, y) in tiles if not self.collision_maze[y][x]]
             if walkable:
                 self._walkable_sector_tiles[sector] = walkable
+
+    def _apply_visual_layer_blocking(self):
+        """Block tiles that have visual objects from the Tiled map JSON."""
+        map_path = os.path.join(VISUALS_DIR, "the_ville_jan7.json")
+        if not os.path.exists(map_path):
+            return
+        with open(map_path) as f:
+            tiled = json.load(f)
+        block_layers = {
+            "Wall", "Interior Furniture L1", "Interior Furniture L2 ",
+            "Foreground L1", "Foreground L2",
+            "Exterior Decoration L1", "Exterior Decoration L2",
+        }
+        w = self.maze_width
+        for layer in tiled.get("layers", []):
+            if layer.get("name") not in block_layers:
+                continue
+            tiles = layer.get("data", [])
+            for i, tile_id in enumerate(tiles):
+                if tile_id != 0:
+                    x, y = i % w, i // w
+                    if 0 <= y < self.maze_height:
+                        self.collision_maze[y][x] = True
 
     def get_sector(self, x: int, y: int) -> str:
         """Get sector name for a tile position."""
