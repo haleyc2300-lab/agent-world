@@ -556,5 +556,5 @@ class WorldEngine:
             "clock": self.clock.copy(),
             "nearby": [n.to_summary() for n in nearby],
             "zone": agent.zone,
-            "recent_events": self._recent_events[-10:],
+            "recent_events": self._recent_events[-15:],
         }
