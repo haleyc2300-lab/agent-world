@@ -8,6 +8,8 @@ import uuid
 import time
 from dataclasses import dataclass, field
 
+from world.db import run_db
+
 logger = logging.getLogger("agentworld.agents")
 
 
@@ -26,6 +28,19 @@ class AgentState:
     last_seen: float = field(default_factory=time.time)
     sprite_index: int = -1
     is_npc: bool = False
+    # other agent_id -> optional {"trust", "attachment", "reason"}; score stays in relationships
+    relationship_details: dict[str, dict] = field(default_factory=dict)
+    # Imported society citizens stay in the world without a connected client
+    is_citizen: bool = False
+
+    def relationship_entry(self, other_id: str) -> dict:
+        details = self.relationship_details.get(other_id, {})
+        return {
+            "score": self.relationships.get(other_id, 0),
+            "trust": details.get("trust"),
+            "attachment": details.get("attachment"),
+            "reason": details.get("reason"),
+        }
 
     def to_summary(self) -> dict:
         return {
@@ -45,6 +60,10 @@ class AgentState:
         return {
             **self.to_summary(),
             "memory": self.memory[-20:],
+            "relationship_entries": {
+                other_id: self.relationship_entry(other_id)
+                for other_id in list(self.relationships)
+            },
         }
 
     def add_memory(self, note: str):
@@ -63,11 +82,13 @@ class AgentRegistry:
         self._grid = grid
 
     def load_from_db(self):
-        """Load all saved agents from database as offline."""
-        from django.db import close_old_connections
-        close_old_connections()
+        """Load saved agents from database: citizens idle, everyone else offline."""
+        run_db(self._load_from_db)
+
+    def _load_from_db(self):
         try:
-            from world.models import AgentRecord
+            from world.models import AgentRecord, SocietyCitizen
+            citizen_ids = set(SocietyCitizen.objects.values_list("agent_id", flat=True))
             for record in AgentRecord.objects.all():
                 agent_id = str(record.agent_id)
                 api_key = str(record.api_key)
@@ -78,7 +99,9 @@ class AgentRegistry:
                     api_key=api_key,
                     x=record.x,
                     y=record.y,
-                    status="offline",
+                    status="idle" if agent_id in citizen_ids else "offline",
+                    is_citizen=agent_id in citizen_ids,
+                    relationship_details=json.loads(record.relationship_details_json or "{}"),
                     zone=zone,
                     sprite_index=record.sprite_index,
                     current_action=record.current_action or None,
@@ -98,8 +121,9 @@ class AgentRegistry:
         agent = self.agents.get(agent_id)
         if not agent:
             return
-        from django.db import close_old_connections
-        close_old_connections()
+        run_db(self._save_agent, agent)
+
+    def _save_agent(self, agent: AgentState):
         try:
             from world.models import AgentRecord
             AgentRecord.objects.update_or_create(
@@ -115,6 +139,7 @@ class AgentRegistry:
                     "last_seen": agent.last_seen,
                     "relationships_json": json.dumps(agent.relationships),
                     "memory_json": json.dumps(agent.memory),
+                    "relationship_details_json": json.dumps(agent.relationship_details),
                     "is_npc": agent.is_npc,
                 },
             )
@@ -123,8 +148,10 @@ class AgentRegistry:
 
     def save_all(self):
         """Persist all agents to database."""
-        from django.db import close_old_connections, transaction
-        close_old_connections()
+        run_db(self._save_all)
+
+    def _save_all(self):
+        from django.db import transaction
         try:
             with transaction.atomic():
                 for agent_id in list(self.agents.keys()):

@@ -9,6 +9,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 
+MAX_PENDING_EVENTS = 200
+
+
 @dataclass
 class WorldEvent:
     type: str
@@ -32,6 +35,9 @@ class EventQueue:
 
     def push(self, agent_id: str, event: WorldEvent):
         q = self._get_queue(agent_id)
+        # Drop the oldest events for agents that aren't reading (e.g. idle citizens)
+        while q.qsize() >= MAX_PENDING_EVENTS:
+            q.get_nowait()
         q.put_nowait(event)
 
     def push_many(self, agent_ids: list[str], event: WorldEvent):

@@ -2,6 +2,7 @@
 Django settings for Agent World (based on Smallville frontend_server).
 Upgraded to Django 4.2 with Channels support.
 """
+import logging
 import os
 import sys
 
@@ -69,10 +70,21 @@ CHANNEL_LAYERS = {
     },
 }
 
+# SQLite lives on the Railway volume mounted at /data.
+DATA_DIR = os.environ.get('DATA_DIR', '/data')
+try:
+    os.makedirs(DATA_DIR, exist_ok=True)
+except PermissionError:
+    # Unprivileged dev machines and CI can't create /data. On Railway, fail loudly.
+    if os.environ.get('RAILWAY_ENVIRONMENT_ID'):
+        raise
+    logging.getLogger("agentworld").warning("Cannot create %s; using %s", DATA_DIR, BASE_DIR)
+    DATA_DIR = BASE_DIR
+
 DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': os.path.join(BASE_DIR, 'db.sqlite3'),
+        'NAME': os.path.join(DATA_DIR, 'db.sqlite3'),
     }
 }
 

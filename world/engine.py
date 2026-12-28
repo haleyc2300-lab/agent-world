@@ -90,6 +90,10 @@ class WorldEngine:
             if agent.status == "offline" or agent.is_npc:
                 continue
             elapsed = now - agent.last_seen
+            if agent.is_citizen:
+                if elapsed > 60:
+                    agent.status = "idle"
+                continue
             if elapsed > 300 and agent.status != "offline":
                 agent.status = "offline"
                 nearby = self.agents.get_nearby_agents(agent.id)
@@ -556,5 +560,5 @@ class WorldEngine:
             "clock": self.clock.copy(),
             "nearby": [n.to_summary() for n in nearby],
             "zone": agent.zone,
-            "recent_events": self._recent_events[-10:],
+            "recent_events": self._recent_events[-15:],
         }

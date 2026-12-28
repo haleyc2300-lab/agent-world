@@ -1,4 +1,5 @@
 import asyncio
+import json
 import time
 
 import pytest
@@ -9,6 +10,8 @@ from world.agents import AgentRegistry, AgentState
 from world.events import EventQueue, WorldEvent
 from world.relationships import RelationshipManager
 from world.grid import Grid
+from world.serialize import safe_dumps
+from world import society
 
 
 # ---- Fixtures ----
@@ -47,6 +50,7 @@ def engine(grid):
     eng._tick_count = 0
     eng._broadcast_callback = None
     eng._action_timestamps = {}
+    eng.npc_manager = None
     return eng
 
 
@@ -245,3 +249,60 @@ class TestGrid:
         x, y = grid.get_random_spawn_position()
         assert 0 <= x < grid.maze_width
         assert 0 <= y < grid.maze_height
+
+
+# ---- Society Tests ----
+
+def _citizen(name, **extra):
+    return {"name": name, "zone": "Johnson Park", "sprite_index": 3, **extra}
+
+
+@pytest.mark.django_db(transaction=True)
+class TestSociety:
+    def test_import_leaves_existing_agents_alone(self, engine):
+        sage = engine.agents.register("Sage", api_key="npc-sage")
+        result = society.import_citizens(engine, [_citizen("Ada", relationships=[
+            {"to": "Sage", "score": 40, "trust": 10, "reason": "old friend"}])], 100)
+        ada = engine.agents.get_by_id(result[0]["agent_id"])
+        assert ada.relationship_entry(sage.id) == {
+            "score": 40, "trust": 10, "attachment": None, "reason": "old friend"}
+        assert sage.relationships == {}
+
+        reloaded = AgentRegistry(engine.grid)
+        reloaded.load_from_db()
+        assert reloaded.get_by_id(ada.id).relationship_details == ada.relationship_details
+        assert reloaded.get_by_id(ada.id).status == "idle"
+
+    def test_import_is_all_or_nothing(self, engine):
+        engine.agents.register("Pip", api_key="npc-pip")
+        with pytest.raises(society.SocietyError):
+            society.import_citizens(engine, [_citizen("Bea"), _citizen("pip")], 100)
+        assert len(engine.agents.agents) == 1
+        assert society.get_roster(engine)["citizens"] == []
+
+    def test_ballots_editable_until_tallied_and_hidden(self, engine):
+        ada = society.import_citizens(engine, [_citizen("Ada")], 100)[0]["agent_id"]
+        pid = society.submit_proposal(ada, "Soup night", "", 1)["proposal_id"]
+        society.cast_vote(ada, pid, "no")
+        assert society.cast_vote(ada, pid, "yes")["changed_existing_ballot"]
+        assert society.get_roster(engine)["proposals"][0]["result"] is None
+
+        tallied = society.tally_and_advance()["tallied"][0]["result"]
+        assert tallied == {"yes": 1, "no": 0, "abstain": 0, "outcome": "passed"}
+        assert society.get_roster(engine)["citizens"][0]["ledgers"]["votes"] == 1
+        with pytest.raises(society.SocietyError):
+            society.cast_vote(ada, pid, "no")
+
+
+def test_recent_events_capped_at_15(engine):
+    agent = AgentState(id="a", name="A", api_key="k", x=0, y=0)
+    engine.agents.agents["a"] = agent
+    for i in range(30):
+        engine._add_recent_event("message", str(i))
+    events = engine.get_agent_context("a")["recent_events"]
+    assert [e["description"] for e in events] == [str(i) for i in range(15, 30)]
+
+
+def test_safe_dumps_always_returns_json():
+    out = json.loads(safe_dumps({"a": float("nan"), "b": "x\ud800", "c": {1}, "d": object()}))
+    assert out["a"] is None and out["b"] == "x?" and out["c"] == [1]
