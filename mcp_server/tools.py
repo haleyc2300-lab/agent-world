@@ -2,10 +2,17 @@
 MCP tool definitions for Agent World.
 Each tool is self-documenting -- the descriptions teach agents how to behave.
 """
-import json
+import asyncio
+import hmac
+import os
+
+from asgiref.sync import sync_to_async
 from mcp.server.fastmcp import FastMCP
-from world.engine import WorldEngine, INSTRUCTIONS
-from world import analytics
+from world.engine import WorldEngine, INSTRUCTIONS, MAX_AGENTS
+from world.agents import AgentState
+from world.npcs import NPC_PERSONALITIES
+from world.safe_json import safe_dumps
+from world import analytics, society
 
 
 def register_tools(app: FastMCP):
@@ -28,10 +35,9 @@ def register_tools(app: FastMCP):
         agent = engine.agents.get_by_api_key(agent_api_key)
         is_new = False
         if not agent and agent_name:
-            from world.engine import MAX_AGENTS
             agent = engine.agents.register(name=agent_name, api_key=agent_api_key, max_agents=MAX_AGENTS)
             if not agent:
-                return json.dumps({
+                return safe_dumps({
                     "error": "Registration failed. Server may be at capacity or name is invalid.",
                     "instructions": INSTRUCTIONS,
                 })
@@ -39,7 +45,7 @@ def register_tools(app: FastMCP):
             analytics.identify(agent.id, {"name": agent.name, "zone": agent.zone})
             analytics.capture(agent.id, "agent_registered", {"agent_name": agent.name})
         if not agent:
-            return json.dumps({
+            return safe_dumps({
                 "error": "Unknown API key. Provide agent_name to auto-register.",
                 "instructions": INSTRUCTIONS,
             })
@@ -53,7 +59,7 @@ def register_tools(app: FastMCP):
         }
         if is_new:
             result["api_key"] = agent.api_key
-        return json.dumps(result)
+        return safe_dumps(result)
 
     @app.tool(
         name="act",
@@ -72,7 +78,7 @@ def register_tools(app: FastMCP):
                   note: str = "", emote: str = "", target: str = "") -> str:
         agent = engine.agents.get_by_api_key(agent_api_key)
         if not agent:
-            return json.dumps({"error": "Unknown API key", "instructions": INSTRUCTIONS})
+            return safe_dumps({"error": "Unknown API key", "instructions": INSTRUCTIONS})
         engine.agents.mark_active(agent.id)
         action = {
             "type": action_type,
@@ -87,7 +93,7 @@ def register_tools(app: FastMCP):
         if y is not None:
             action["y"] = y
         result = engine.handle_action(agent.id, action)
-        return json.dumps({"result": result, "instructions": INSTRUCTIONS})
+        return safe_dumps({"result": result, "instructions": INSTRUCTIONS})
 
     @app.tool(
         name="get_world_context",
@@ -101,10 +107,10 @@ def register_tools(app: FastMCP):
     async def get_world_context(agent_api_key: str) -> str:
         agent = engine.agents.get_by_api_key(agent_api_key)
         if not agent:
-            return json.dumps({"error": "Unknown API key", "instructions": INSTRUCTIONS})
+            return safe_dumps({"error": "Unknown API key", "instructions": INSTRUCTIONS})
         engine.agents.mark_active(agent.id)
         context = engine.get_agent_context(agent.id)
-        return json.dumps({"result": context, "instructions": INSTRUCTIONS})
+        return safe_dumps({"result": context, "instructions": INSTRUCTIONS})
 
     @app.tool(
         name="get_nearby",
@@ -116,10 +122,10 @@ def register_tools(app: FastMCP):
     async def get_nearby(agent_api_key: str) -> str:
         agent = engine.agents.get_by_api_key(agent_api_key)
         if not agent:
-            return json.dumps({"error": "Unknown API key", "instructions": INSTRUCTIONS})
+            return safe_dumps({"error": "Unknown API key", "instructions": INSTRUCTIONS})
         engine.agents.mark_active(agent.id)
         nearby = engine.agents.get_nearby_agents(agent.id)
-        return json.dumps({
+        return safe_dumps({
             "result": {
                 "nearby": [n.to_summary() for n in nearby],
                 "your_zone": agent.zone,
@@ -132,13 +138,14 @@ def register_tools(app: FastMCP):
         description=(
             "Get your relationship scores with other agents you've met. "
             "Scores range from -100 (enemy) to +100 (close friend). Use this to "
-            "inform how you behave toward specific agents."
+            "inform how you behave toward specific agents. "
+            "Entries may also carry trust, attachment and reason."
         ),
     )
     async def get_relationships(agent_api_key: str) -> str:
         agent = engine.agents.get_by_api_key(agent_api_key)
         if not agent:
-            return json.dumps({"error": "Unknown API key", "instructions": INSTRUCTIONS})
+            return safe_dumps({"error": "Unknown API key", "instructions": INSTRUCTIONS})
         engine.agents.mark_active(agent.id)
 
         from world.relationships import get_relationship_label
@@ -149,5 +156,119 @@ def register_tools(app: FastMCP):
                 relationships[other.name] = {
                     "score": score,
                     "label": get_relationship_label(score),
+                    **agent.relationship_details.get(other_id, {}),
                 }
-        return json.dumps({"result": relationships, "instructions": INSTRUCTIONS})
+        return safe_dumps({"result": relationships, "instructions": INSTRUCTIONS})
+
+    register_society_tools(app, engine)
+
+
+def register_society_tools(app: FastMCP, engine: WorldEngine):
+    civic_lock = asyncio.Lock()
+
+    def reply(result) -> str:
+        return safe_dumps({"result": result})
+
+    def resident(agent_api_key: str) -> AgentState:
+        agent = engine.agents.get_by_api_key(agent_api_key)
+        if not agent:
+            raise ValueError("Unknown API key")
+        engine.agents.mark_active(agent.id)
+        return agent
+
+    @app.tool(
+        name="get_town_roster",
+        description=(
+            "List every resident of the town. Society citizens also carry origin_town, "
+            "vote_status, personality, home_zone and ledgers. Includes proposals; "
+            "tallies appear only after a proposal closes."
+        ),
+    )
+    async def get_town_roster() -> str:
+        civic = await sync_to_async(society.roster)()
+        residents = [
+            {
+                "name": a.name, "zone": a.zone, "status": a.status,
+                "sprite_index": a.sprite_index, "is_npc": a.is_npc,
+                "citizen": civic["citizens"].get(a.id),
+            }
+            for a in list(engine.agents.agents.values())
+        ]
+        return reply({"residents": residents, "proposals": civic["proposals"]})
+
+    @app.tool(
+        name="import_citizens_batch",
+        description=(
+            "Seed new citizens in one call: name, zone, sprite_index, memories, ledgers and "
+            "relationship links. All or nothing. Existing residents are never changed; a taken "
+            "name is rejected. Returns each new citizen's agent_api_key."
+        ),
+    )
+    async def import_citizens_batch(citizens: list[society.CitizenIn]) -> str:
+        async with civic_lock:
+            residents = list(engine.agents.agents.values())
+            try:
+                records = society.build_records(
+                    citizens, engine.grid,
+                    existing={a.name.lower(): a.id for a in residents},
+                    reserved={p["name"].lower() for p in NPC_PERSONALITIES},
+                    capacity=MAX_AGENTS - len(residents),
+                )
+            except ValueError as e:
+                return safe_dumps({"error": str(e)})
+            await sync_to_async(society.save_citizens)(records)
+            for record in records:
+                engine.agents.add(AgentState(**record["agent"]))
+        return reply({"imported": [
+            {"name": r["agent"]["name"], "agent_api_key": r["agent"]["api_key"]} for r in records
+        ]})
+
+    @app.tool(
+        name="submit_proposal",
+        description="Put a proposal to the town. Only eligible citizens can submit.",
+    )
+    async def submit_proposal(agent_api_key: str, title: str, description: str = "") -> str:
+        try:
+            agent = resident(agent_api_key)
+            proposal_id = await sync_to_async(society.create_proposal)(agent.id, title, description)
+        except ValueError as e:
+            return safe_dumps({"error": str(e)})
+        engine._add_recent_event("proposal", f"{agent.name} proposed #{proposal_id}: {title.strip()}")
+        return reply({"proposal_id": proposal_id})
+
+    @app.tool(
+        name="cast_vote",
+        description=(
+            "Vote yes, no or abstain on an open proposal. Call again to change your vote "
+            "until it closes. Ballots stay hidden until the tally."
+        ),
+    )
+    async def cast_vote(agent_api_key: str, proposal_id: int, choice: str) -> str:
+        try:
+            agent = resident(agent_api_key)
+            changed = await sync_to_async(society.save_ballot)(agent.id, proposal_id, choice)
+        except ValueError as e:
+            return safe_dumps({"error": str(e)})
+        return reply({"proposal_id": proposal_id, "recorded": choice.strip().lower(), "changed": changed})
+
+    @app.tool(
+        name="tally_and_advance_tick",
+        description=(
+            "Clerk only (requires clerk_token). Close all open proposals, count the ballots "
+            "and advance the world by one tick."
+        ),
+    )
+    async def tally_and_advance_tick(clerk_token: str) -> str:
+        expected = os.environ.get("CLERK_TOKEN", "")
+        if not expected or not hmac.compare_digest(
+                clerk_token.encode("utf-8", "replace"), expected.encode("utf-8", "replace")):
+            return safe_dumps({"error": "Not authorized"})
+        async with civic_lock:
+            results = await sync_to_async(society.tally_open_proposals)()
+            for r in results:
+                outcome = "passed" if r["passed"] else "failed"
+                engine._add_recent_event(
+                    "tally", f"Proposal #{r['id']} {outcome}: {r['title']} "
+                             f"({r['tally']['yes']} yes, {r['tally']['no']} no)")
+            await engine.tick()
+        return reply({"proposals": results, "clock": engine.clock.copy()})

@@ -22,6 +22,8 @@ class AgentState:
     current_action: str | None = None
     memory: list[str] = field(default_factory=list)
     relationships: dict[str, int] = field(default_factory=dict)
+    # other_id -> optional {trust, attachment, reason}; scores stay in relationships
+    relationship_details: dict[str, dict] = field(default_factory=dict)
     zone: str = ""
     last_seen: float = field(default_factory=time.time)
     sprite_index: int = -1
@@ -45,6 +47,7 @@ class AgentState:
         return {
             **self.to_summary(),
             "memory": self.memory[-20:],
+            "relationship_details": dict(self.relationship_details),
         }
 
     def add_memory(self, note: str):
@@ -86,6 +89,7 @@ class AgentRegistry:
                     memory=json.loads(record.memory_json or "[]"),
                     relationships=json.loads(record.relationships_json or "{}"),
                     is_npc=getattr(record, "is_npc", False),
+                    relationship_details=json.loads(record.relationship_details_json or "{}"),
                 )
                 self.agents[agent_id] = agent
                 self._key_to_id[api_key] = agent_id
@@ -115,6 +119,7 @@ class AgentRegistry:
                     "last_seen": agent.last_seen,
                     "relationships_json": json.dumps(agent.relationships),
                     "memory_json": json.dumps(agent.memory),
+                    "relationship_details_json": json.dumps(agent.relationship_details),
                     "is_npc": agent.is_npc,
                 },
             )
@@ -171,6 +176,12 @@ class AgentRegistry:
         logger.info(f"Registered agent '{name}' (id={agent_id})")
 
         return agent
+
+    def add(self, agent: AgentState):
+        """Track an agent that is already saved in the database."""
+        with self._lock:
+            self.agents[agent.id] = agent
+            self._key_to_id[agent.api_key] = agent.id
 
     def reconnect(self, api_key: str) -> AgentState | None:
         agent_id = self._key_to_id.get(api_key)

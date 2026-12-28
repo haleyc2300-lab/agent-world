@@ -1,0 +1,205 @@
+"""
+Civic data: citizens, ledgers, proposals and ballots.
+
+The database functions here are synchronous; call them through sync_to_async.
+"""
+import json
+import secrets
+import uuid
+
+from django.db import close_old_connections, transaction
+from django.db.models import F
+from django.utils import timezone
+from pydantic import BaseModel, ConfigDict, Field
+
+from world.models import AgentRecord, Ballot, Ledger, Proposal, SocietyCitizen
+
+ELIGIBLE = "eligible"
+CHOICES = ("yes", "no", "abstain")
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+
+
+class LedgerIn(_Strict):
+    votes: int = Field(0, ge=0, le=1_000_000_000)
+    donations: int = Field(0, ge=0, le=1_000_000_000)
+    hygiene: int = Field(0, ge=0, le=1_000_000_000)
+    soup: int = Field(0, ge=0, le=1_000_000_000)
+
+
+class RelationshipIn(_Strict):
+    target: str = Field(description="Name of another citizen in this batch or an existing resident")
+    score: int = Field(0, ge=-100, le=100)
+    trust: int | None = Field(None, ge=-100, le=100)
+    attachment: int | None = Field(None, ge=-100, le=100)
+    reason: str | None = Field(None, max_length=500)
+
+
+class CitizenIn(_Strict):
+    name: str = Field(min_length=1, max_length=50)
+    zone: str
+    sprite_index: int = Field(ge=0, le=10_000)
+    origin_town: str = Field("", max_length=100)
+    vote_status: str = Field(ELIGIBLE, max_length=30, description="Only 'eligible' citizens can vote or propose")
+    personality: str = Field("", max_length=2000)
+    memories: list[str] = Field(default_factory=list, max_length=20)
+    ledgers: LedgerIn = Field(default_factory=LedgerIn)
+    relationships: list[RelationshipIn] = Field(
+        default_factory=list,
+        description="One-way links: this citizen's view of the target. The target is not changed.",
+    )
+
+
+def build_records(citizens: list[CitizenIn], grid, existing: dict[str, str],
+                  reserved: set[str], capacity: int) -> list[dict]:
+    """
+    Validate a batch and turn it into agent/citizen data. Raises ValueError.
+    `existing` maps lower-cased resident names to agent ids.
+    """
+    if not citizens:
+        raise ValueError("No citizens provided")
+    if len(citizens) > capacity:
+        raise ValueError(f"Batch of {len(citizens)} exceeds remaining capacity of {max(capacity, 0)}")
+
+    new_ids: dict[str, str] = {}
+    for c in citizens:
+        key = c.name.lower()
+        if key in existing or key in reserved:
+            raise ValueError(f"Name already taken: {c.name}")
+        if key in new_ids:
+            raise ValueError(f"Duplicate name in batch: {c.name}")
+        new_ids[key] = str(uuid.uuid4())
+
+    ids = {**existing, **new_ids}
+    sectors = {s.lower(): s for s in grid.sector_names}
+    records = []
+    for c in citizens:
+        sector = sectors.get(c.zone.lower())
+        if not sector:
+            raise ValueError(f"Unknown zone: {c.zone}. Available: {grid.sector_names}")
+        if any(len(m) > 500 for m in c.memories):
+            raise ValueError(f"{c.name}: memories are limited to 500 characters each")
+
+        scores, details = {}, {}
+        for link in c.relationships:
+            target_id = ids.get(link.target.lower())
+            if not target_id or target_id == new_ids[c.name.lower()]:
+                raise ValueError(f"{c.name}: invalid relationship target '{link.target}'")
+            scores[target_id] = link.score
+            extra = link.model_dump(include={"trust", "attachment", "reason"}, exclude_none=True)
+            if extra:
+                details[target_id] = extra
+
+        x, y = grid.get_random_position_in_sector(sector)
+        records.append({
+            "agent": {
+                "id": new_ids[c.name.lower()], "name": c.name, "api_key": secrets.token_urlsafe(24),
+                "x": x, "y": y, "zone": sector, "sprite_index": c.sprite_index,
+                "status": "offline", "memory": list(c.memories),
+                "relationships": scores, "relationship_details": details,
+            },
+            "citizen": c.model_dump(include={"origin_town", "vote_status", "personality"}),
+            "ledgers": c.ledgers.model_dump(),
+        })
+    return records
+
+
+def save_citizens(records: list[dict]):
+    close_old_connections()
+    with transaction.atomic():
+        for r in records:
+            a = r["agent"]
+            record = AgentRecord.objects.create(
+                agent_id=a["id"], api_key=a["api_key"], name=a["name"], x=a["x"], y=a["y"],
+                status=a["status"], sprite_index=a["sprite_index"],
+                memory_json=json.dumps(a["memory"]),
+                relationships_json=json.dumps(a["relationships"]),
+                relationship_details_json=json.dumps(a["relationship_details"]),
+            )
+            citizen = SocietyCitizen.objects.create(
+                agent=record, zone=a["zone"], sprite_index=a["sprite_index"], **r["citizen"])
+            Ledger.objects.create(citizen=citizen, **r["ledgers"])
+
+
+def roster() -> dict:
+    """Citizen records keyed by agent id, plus open and closed proposals. Never includes ballots."""
+    close_old_connections()
+    citizens = {
+        c.agent_id: {
+            "origin_town": c.origin_town,
+            "vote_status": c.vote_status,
+            "personality": c.personality,
+            "home_zone": c.zone,
+            "ledgers": {k: getattr(c.ledger, k) for k in ("votes", "donations", "hygiene", "soup")},
+        }
+        for c in SocietyCitizen.objects.select_related("ledger")
+    }
+    proposals = []
+    for p in Proposal.objects.order_by("id"):
+        item = {"id": p.id, "title": p.title, "description": p.description, "status": p.status}
+        if p.status == Proposal.CLOSED:
+            item["tally"] = {"yes": p.yes, "no": p.no, "abstain": p.abstain}
+            item["passed"] = p.yes > p.no
+        proposals.append(item)
+    return {"citizens": citizens, "proposals": proposals}
+
+
+def _eligible_citizen(agent_id: str) -> SocietyCitizen:
+    citizen = SocietyCitizen.objects.filter(agent_id=agent_id).first()
+    if not citizen:
+        raise ValueError("Only society citizens can do this")
+    if citizen.vote_status != ELIGIBLE:
+        raise ValueError(f"Your vote_status is '{citizen.vote_status}', not '{ELIGIBLE}'")
+    return citizen
+
+
+def create_proposal(agent_id: str, title: str, description: str) -> int:
+    close_old_connections()
+    title, description = title.strip(), description.strip()
+    if not title or len(title) > 200:
+        raise ValueError("Title must be 1-200 characters")
+    if len(description) > 2000:
+        raise ValueError("Description is limited to 2000 characters")
+    return Proposal.objects.create(
+        proposer=_eligible_citizen(agent_id), title=title, description=description).id
+
+
+def save_ballot(agent_id: str, proposal_id: int, choice: str) -> bool:
+    """Cast or change a ballot. Returns True if an earlier ballot was replaced."""
+    close_old_connections()
+    choice = choice.strip().lower()
+    if choice not in CHOICES:
+        raise ValueError(f"Choice must be one of {CHOICES}")
+    with transaction.atomic():
+        citizen = _eligible_citizen(agent_id)
+        proposal = Proposal.objects.filter(id=proposal_id).first()
+        if not proposal:
+            raise ValueError("Proposal not found")
+        if proposal.status != Proposal.OPEN:
+            raise ValueError("Voting on this proposal has closed")
+        _, created = Ballot.objects.update_or_create(
+            proposal=proposal, citizen=citizen, defaults={"choice": choice})
+    return not created
+
+
+def tally_open_proposals() -> list[dict]:
+    """Close every open proposal, count its ballots and credit voters' ledgers."""
+    close_old_connections()
+    results = []
+    with transaction.atomic():
+        for p in Proposal.objects.filter(status=Proposal.OPEN).order_by("id"):
+            ballots = list(p.ballots.select_related("citizen__agent"))
+            for choice in CHOICES:
+                setattr(p, choice, sum(b.choice == choice for b in ballots))
+            p.status = Proposal.CLOSED
+            p.closed_at = timezone.now()
+            p.save()
+            Ledger.objects.filter(citizen_id__in=[b.citizen_id for b in ballots]).update(votes=F("votes") + 1)
+            results.append({
+                "id": p.id, "title": p.title, "passed": p.yes > p.no,
+                "tally": {c: getattr(p, c) for c in CHOICES},
+                "ballots": {b.citizen.agent.name: b.choice for b in ballots},
+            })
+    return results
