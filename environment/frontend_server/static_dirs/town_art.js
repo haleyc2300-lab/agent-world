@@ -103,8 +103,79 @@ const TownArt = (() => {
     ctx.stroke();
   }
 
-  /** Paint the whole ground for a season at half resolution. */
-  function terrain(target, season) {
+  /** A small tile of light and dark speckle, repeated over the ground as paper-like grain. */
+  let grainTile = null;
+  function grain() {
+    if (grainTile) return grainTile;
+    grainTile = canvas(160, 160);
+    const ctx = grainTile.getContext('2d'), image = ctx.createImageData(160, 160), random = rng('grain');
+    for (let i = 0; i < image.data.length; i += 4) {
+      const v = random() < 0.5 ? 30 : 250;
+      image.data.set([v, v, v * 0.9, random() * 34], i);
+    }
+    ctx.putImageData(image, 0, 0);
+    return grainTile;
+  }
+
+  /** Thick clumps of longer grass, so the meadow is not one flat green. */
+  function meadow(ctx, g, random, winter) {
+    for (let i = 0; i < 150; i++) {
+      const cx = random() * WORLD_W, cy = random() * WORLD_H, rx = 40 + random() * 110;
+      const tone = shade(g.base[random() < 0.5 ? 0 : 1], random() < 0.55 ? -0.2 : 0.16);
+      blob(ctx, cx, cy, rx, rx * 0.55, tone + (winter ? '18' : '30'), random() - 0.5);
+      for (let k = 0; k < rx; k++) {
+        const a = random() * Math.PI * 2, d = Math.sqrt(random());
+        const x = cx + Math.cos(a) * d * rx, y = cy + Math.sin(a) * d * rx * 0.55;
+        line(ctx, [[x, y], [x + (random() - 0.5) * 6, y - 5 - random() * 8]], shade(tone, (random() - 0.5) * 0.3), 1.6);
+      }
+    }
+  }
+
+  /** Dirt trodden between doorways that are near each other, plus a bald patch at each step. */
+  function desirePaths(ctx, doors, winter) {
+    const random = rng('desire'), walked = new Set();
+    const dirt = winter ? ['#b9ac9a', '#a99c8a'] : ['#b28c58', '#9c7848', '#c3a06a'];
+    const scuff = (x, y, r, alpha) => blob(ctx, x, y, r, r * 0.6, dirt[Math.floor(random() * dirt.length)] + alpha);
+    doors.forEach(([x, y], i) => {
+      for (let k = 0; k < 46; k++) scuff(x + (random() - 0.5) * 90, y + 8 + random() * 30, 6 + random() * 12, '55');
+      doors.map(([ox, oy], j) => ({ j, d: Math.hypot(ox - x, oy - y) })).filter(o => o.j !== i && o.d < 900)
+        .sort((a, b) => a.d - b.d).slice(0, 2).forEach(({ j, d }) => {
+          const key = Math.min(i, j) + '-' + Math.max(i, j);
+          if (walked.has(key)) return;
+          walked.add(key);
+          const [ox, oy] = doors[j], mx = (x + ox) / 2 + (random() - 0.5) * 120, my = Math.max(y, oy) + 46 + random() * 60;
+          for (let t = 0; t <= 1; t += 7 / Math.max(120, d)) {
+            const u = 1 - t;
+            const px = u * u * x + 2 * u * t * mx + t * t * ox, py = u * u * (y + 14) + 2 * u * t * my + t * t * (oy + 14);
+            scuff(px + (random() - 0.5) * 12, py + (random() - 0.5) * 9, 5 + random() * 7, '48');
+            if (random() < 0.12) scuff(px + (random() - 0.5) * 34, py + (random() - 0.5) * 24, 2 + random() * 2, 'aa');
+          }
+        });
+    });
+  }
+
+  /** Set stones edging both sides of the main street. */
+  function curbing(ctx, winter) {
+    const random = rng('curb');
+    for (const [a, c, b] of PATHS.slice(0, 9)) {
+      const length = Math.hypot(b[0] - a[0], b[1] - a[1]) * TILE;
+      for (let t = 0; t <= 1; t += 17 / length) {
+        const u = 1 - t;
+        const x = (u * u * a[0] + 2 * u * t * c[0] + t * t * b[0]) * TILE, y = (u * u * a[1] + 2 * u * t * c[1] + t * t * b[1]) * TILE;
+        const tx = u * (c[0] - a[0]) + t * (b[0] - c[0]), ty = u * (c[1] - a[1]) + t * (b[1] - c[1]);
+        const n = Math.hypot(tx, ty) || 1, angle = Math.atan2(ty, tx);
+        for (const side of [-39, 39]) {
+          const px = x - ty / n * side, py = y + tx / n * side;
+          blob(ctx, px + 1, py + 3, 9, 5, '#3a2f2038', angle);
+          blob(ctx, px, py, 8.5, 5, shade(winter ? '#cdd2d4' : '#aaa493', (random() - 0.5) * 0.24), angle);
+          blob(ctx, px - 1, py - 1.5, 5, 2, '#ffffff40', angle);
+        }
+      }
+    }
+  }
+
+  /** Paint the whole ground for a season at half resolution. doors are [x, y] world pixels. */
+  function terrain(target, season, doors = []) {
     const g = GROUND[season] || GROUND.spring;
     const ctx = target.getContext('2d');
     const random = rng('ground');
@@ -131,6 +202,8 @@ const TownArt = (() => {
       ctx.moveTo(x - 4, y - 6); ctx.quadraticCurveTo(x - 1, y - 2, x, y);
       ctx.quadraticCurveTo(x + 1, y - 4, x + 5, y - 8); ctx.stroke();
     }
+
+    meadow(ctx, g, rng('meadow'), season === 'winter');
 
     // layered texture: soil speckle, clover and pebbles
     for (let i = 0; i < 9000; i++) {
@@ -188,6 +261,8 @@ const TownArt = (() => {
         blob(ctx, x, y, 2 + random() * 3, 2 + random() * 2, random() < 0.5 ? '#b99d6a88' : '#f1dfb288');
       }
     }
+    curbing(ctx, snowy);
+    desirePaths(ctx, doors, snowy);
     // town square
     blob(ctx, 47 * TILE, 46 * TILE, 150, 104, snowy ? '#d8cfc0' : '#e2ca93');
     ctx.strokeStyle = '#b99d6a'; ctx.lineWidth = 3;
@@ -198,6 +273,10 @@ const TownArt = (() => {
       blob(ctx, x, y, 3.5, 3.5, g.flower[Math.floor(random() * g.flower.length)]);
       blob(ctx, x, y, 1.3, 1.3, '#d99a2b');
     }
+    ctx.restore();
+    ctx.save();
+    ctx.fillStyle = ctx.createPattern(grain(), 'repeat');
+    ctx.fillRect(0, 0, target.width, target.height);
     ctx.restore();
   }
 
@@ -245,14 +324,112 @@ const TownArt = (() => {
 
   function size(kind) { const s = STYLE[kind] || STYLE.house; return { w: s.w, h: s.h }; }
 
-  /** Window rectangles, shared by the building and its night glow. */
-  function windows(kind) {
+  /** The front wall sits left of a narrow side wall that recedes up and to the right. */
+  function frame(kind) {
     const { w, h } = size(kind);
-    if (kind === 'watchtower') return [[w / 2 - 14, 72, 28, 30], [w / 2 - 9, 156, 18, 26]];
-    if (['bridge', 'garden', 'monument', 'market_stall'].includes(kind)) return [];
-    const y = h - 66, out = [[26, y, 34, 34], [w - 60, y, 34, 34]];
-    if (w >= 250) out.push([70, y, 30, 34], [w - 100, y, 30, 34]);
+    const side = Math.min(30, Math.round(w * 0.13)), x0 = 12, x1 = w - 10 - side, base = h - 13;
+    return { w, h, side, rise: Math.round(side * 0.6), x0, x1, base, wallTop: Math.round(h * 0.47), ridge: 28, door: Math.round((x0 + x1) / 2) };
+  }
+
+  const FLAT = ['bridge', 'garden', 'monument', 'market_stall'];
+
+  /** Window rectangles, shared by the building and its lit-window layer. */
+  function windows(kind) {
+    const { w, x0, x1, wallTop } = frame(kind);
+    if (kind === 'watchtower') return [[w / 2 - 14, 76, 28, 30], [w / 2 - 9, 160, 18, 28]];
+    if (FLAT.includes(kind)) return [];
+    const y = wallTop + 27, out = [[x0 + 12, y, 32, 36], [x1 - 44, y, 32, 36]];
+    if (w >= 250) out.push([x0 + 54, y, 28, 36], [x1 - 82, y, 28, 36]);
     return out;
+  }
+
+  /** Where smoke leaves the chimney, in canvas pixels; null for things without one. */
+  function chimney(kind) {
+    if (FLAT.includes(kind)) return null;
+    const { w, ridge } = frame(kind);
+    return kind === 'watchtower' ? { x: w / 2 + 24, y: 22 } : { x: Math.round(w * 0.66) + 10, y: ridge - 22 };
+  }
+
+  /** Where the front door meets the ground, relative to the sprite's bottom centre. */
+  function doorOffset(kind) {
+    const f = frame(kind);
+    return { x: (kind === 'watchtower' ? f.w / 2 : f.door) - f.w / 2, y: f.h - f.base };
+  }
+
+  const CURTAINS = ['#c65f54', '#5b8a5a', '#4f7cac', '#d9a93a', '#8c6a9a'];
+
+  /** A framed window with six panes and a pair of tied-back curtains; lit ones glow from inside. */
+  function pane(ctx, x, y, w, h, curtain, lit) {
+    box(ctx, x - 4, y - 5, w + 8, h + 9, 3, '#f4ead4');
+    const g = ctx.createLinearGradient(x, y, x + w * 0.4, y + h);
+    g.addColorStop(0, lit ? '#fff0b8' : '#b9dbe6'); g.addColorStop(1, lit ? '#f4a440' : '#4d7488');
+    box(ctx, x, y, w, h, 2, g);
+    if (!lit) poly(ctx, [[x + w * 0.55, y], [x + w * 0.8, y], [x + w * 0.35, y + h], [x + w * 0.1, y + h]], 'rgba(255,255,255,0.2)');
+    const cloth = lit ? shade(curtain, 0.18) : curtain;
+    for (const [edge, d] of [[x, 1], [x + w, -1]]) {
+      ctx.fillStyle = cloth; ctx.beginPath();
+      ctx.moveTo(edge, y); ctx.lineTo(edge + d * w * 0.42, y);
+      ctx.quadraticCurveTo(edge + d * w * 0.32, y + h * 0.45, edge + d * w * 0.1, y + h * 0.62);
+      ctx.quadraticCurveTo(edge + d * w * 0.24, y + h * 0.82, edge + d * w * 0.2, y + h);
+      ctx.lineTo(edge, y + h); ctx.fill();
+      line(ctx, [[edge + d * 2, y + h * 0.62], [edge + d * w * 0.14, y + h * 0.62]], shade(cloth, -0.35), 2);
+    }
+    ctx.lineWidth = 2; ctx.strokeStyle = '#6e4a2e';
+    ctx.strokeRect(x, y, w, h);
+    line(ctx, [[x + w / 2, y], [x + w / 2, y + h]], '#6e4a2e', 2);
+    for (const t of [1 / 3, 2 / 3]) line(ctx, [[x, y + h * t], [x + w, y + h * t]], '#6e4a2e', 1.5);
+    box(ctx, x - 6, y + h + 2, w + 12, 6, 2, '#8a5f3b');
+    box(ctx, x - 6, y + h + 2, w + 12, 2, 1, '#c8955a');
+  }
+
+  /** Siding, brick, ashlar or stucco inside a rectangle that is already painted. */
+  function masonry(ctx, kind, x, y, w, h, wall, random) {
+    ctx.save(); ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip();
+    if (['school', 'library', 'watchtower'].includes(kind)) {
+      const bh = kind === 'school' ? 8 : 13, bw = kind === 'school' ? 18 : 27;
+      for (let row = 0, yy = y; yy < y + h; yy += bh, row++) for (let xx = x - (row % 2 ? bw / 2 : 0); xx < x + w; xx += bw) {
+        box(ctx, xx + 1, yy + 1, bw - 1.5, bh - 1.5, 2, shade(wall, (random() - 0.55) * 0.26));
+        line(ctx, [[xx + 2, yy + 1.5], [xx + bw - 2, yy + 1.5]], 'rgba(255,255,255,0.22)', 1);
+      }
+    } else if (kind === 'clinic') {
+      for (let i = 0; i < w * h / 24; i++) blob(ctx, x + random() * w, y + random() * h, 1.3, 1.3, random() < 0.5 ? '#8a7a5a22' : '#ffffff66');
+    } else {
+      for (let yy = y; yy < y + h; yy += 9) {
+        ctx.fillStyle = shade(wall, (random() - 0.5) * 0.1); ctx.fillRect(x, yy, w, 8);
+        line(ctx, [[x, yy + 8.5], [x + w, yy + 8.5]], 'rgba(80,50,25,0.3)', 1.5);
+        line(ctx, [[x, yy + 1], [x + w, yy + 1]], 'rgba(255,255,255,0.25)', 1);
+        for (let k = 0; k < w / 30; k++) { const gx = x + random() * w; line(ctx, [[gx, yy + 4], [gx + 8, yy + 4]], 'rgba(90,60,30,0.14)', 1); }
+      }
+    }
+    ctx.restore();
+  }
+
+  function brickChimney(ctx, x, top, height) {
+    box(ctx, x, top, 20, height, 1, '#9a5a45');
+    for (let y = top + 4, row = 0; y < top + height; y += 6, row++) {
+      line(ctx, [[x, y], [x + 20, y]], '#e2c9ac88', 1);
+      for (let xx = x + (row % 2 ? 5 : 10); xx < x + 20; xx += 10) line(ctx, [[xx, y - 6], [xx, y]], '#e2c9ac88', 1);
+    }
+    ctx.fillStyle = 'rgba(40,20,20,0.22)'; ctx.fillRect(x + 13, top, 7, height);
+    box(ctx, x - 3, top - 5, 26, 7, 2, '#6b6560'); box(ctx, x + 5, top - 9, 10, 5, 1, '#4a4440');
+  }
+
+  function steps(ctx, cx, top, wide) {
+    for (let i = 0; i < 3; i++) {
+      const w = wide + i * 12, y = top + i * 4.3;
+      box(ctx, cx - w / 2, y, w, 4.5, 1, i % 2 ? '#a7a195' : '#bcb6a8');
+      line(ctx, [[cx - w / 2 + 1, y + 0.7], [cx + w / 2 - 1, y + 0.7]], '#e6e1d2', 1);
+    }
+  }
+
+  /** A door set back into the wall, with panels and a brass knob. */
+  function doorway(ctx, cx, base, wall, paint) {
+    box(ctx, cx - 23, base - 58, 46, 58, 6, shade(wall, 0.35));
+    box(ctx, cx - 19, base - 54, 38, 54, 4, '#35241a');
+    box(ctx, cx - 16, base - 50, 33, 50, 3, paint);
+    for (const [y, h] of [[base - 45, 15], [base - 25, 19]]) for (const x of [cx - 12, cx + 3]) box(ctx, x, y, 11, h, 2, shade(paint, -0.18), shade(paint, 0.2));
+    ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.fillRect(cx - 19, base - 54, 5, 54);
+    blob(ctx, cx + 11, base - 23, 3.2, 3.2, '#e8c24a'); blob(ctx, cx + 10, base - 24, 1.1, 1.1, '#fff6c8');
   }
 
   function building(s) {
@@ -260,6 +437,7 @@ const TownArt = (() => {
     const c = canvas(st.w, st.h), ctx = c.getContext('2d');
     const { w, h } = st;
     const roof = s.kind === 'house' ? HOUSE_ROOFS[s.structure_id % HOUSE_ROOFS.length] : st.roof;
+    const f = frame(s.kind), random = rng('wall' + s.structure_id);
 
     if (s.kind === 'bridge') {
       box(ctx, 4, 34, w - 8, 60, 14, st.wall);
@@ -270,7 +448,6 @@ const TownArt = (() => {
       }
     } else if (s.kind === 'garden') {
       box(ctx, 6, 26, w - 12, h - 34, 22, '#6f9c52');
-      const random = rng(s.name);
       for (let row = 0; row < 4; row++) {
         box(ctx, 22, 40 + row * 26, w - 44, 16, 8, st.wall);
         for (let x = 32; x < w - 30; x += 18) {
@@ -293,72 +470,101 @@ const TownArt = (() => {
         blob(ctx, x + sw / 2, 48, sw / 2, 8, i % 2 ? '#f6ead2' : roof);
       }
     } else if (s.kind === 'watchtower') {
-      poly(ctx, [[30, h - 6], [42, 112], [w - 42, 112], [w - 30, h - 6]], st.wall);
-      ctx.strokeStyle = '#8f7b61'; ctx.lineWidth = 2;
-      for (let y = 130; y < h - 10; y += 18) { ctx.beginPath(); ctx.moveTo(36, y); ctx.lineTo(w - 36, y); ctx.stroke(); }
-      box(ctx, 16, 58, w - 32, 58, 6, shade(st.wall, 0.12));
-      box(ctx, 10, 108, w - 20, 12, 4, '#7a5236');
-      poly(ctx, [[w / 2, 6], [w - 6, 64], [6, 64]], roof);
-      poly(ctx, [[w / 2, 6], [w - 6, 64], [w / 2, 64]], shade(roof, -0.18));
-      box(ctx, w / 2 - 14, h - 46, 28, 42, 12, '#6e4a2e');
+      const wall = [[28, f.base], [40, 112], [w - 40, 112], [w - 28, f.base]];
+      poly(ctx, wall, st.wall);
+      ctx.save(); ctx.beginPath(); wall.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); ctx.clip();
+      masonry(ctx, s.kind, 28, 112, w - 56, f.base - 112, st.wall, random);
+      ctx.fillStyle = 'rgba(40,25,30,0.2)'; ctx.fillRect(w * 0.64, 112, w, f.base);
+      ctx.restore();
+      box(ctx, 16, 62, w - 32, 54, 4, shade(st.wall, 0.12));
+      masonry(ctx, 'house', 16, 62, w - 32, 54, shade(st.wall, 0.12), random);
+      box(ctx, 8, 110, w - 16, 10, 3, '#7a5236');
+      for (let x = 14; x < w - 12; x += 14) box(ctx, x, 96, 4, 16, 1, '#8a5f3b');
+      box(ctx, 8, 94, w - 16, 5, 2, '#8a5f3b');
+      brickChimney(ctx, w / 2 + 14, 27, 26);
+      const outline = [[2, 68], [w / 2, 8], [w - 2, 68]];
+      poly(ctx, outline, roof);
+      shingles(ctx, outline, roof, 14, 68, w, random);
+      poly(ctx, [[w / 2, 8], [w - 2, 68], [w / 2, 68]], 'rgba(30,10,25,0.2)');
+      line(ctx, [[2, 68], [w / 2, 8], [w - 2, 68]], shade(roof, -0.35), 5);
+      blob(ctx, w / 2, 8, 5, 7, '#d9a93a');
+      doorway(ctx, w / 2, f.base, st.wall, '#6e4a2e');
+      steps(ctx, w / 2, f.base, 46);
     } else {
-      const wallTop = h * 0.46;
-      box(ctx, 12, wallTop, w - 24, h - wallTop - 6, 8, st.wall);
-      box(ctx, 12, h - 20, w - 24, 14, 6, shade(st.wall, -0.22));
-      // pitched roof: two slopes meeting at a ridge, with tile courses
-      const eave = wallTop + 14, ridge = 14;
-      poly(ctx, [[2, eave], [w * 0.2, ridge], [w * 0.8, ridge], [w - 2, eave]], roof);
-      poly(ctx, [[w * 0.2, ridge], [w * 0.8, ridge], [w * 0.77, ridge + 12], [w * 0.23, ridge + 12]], shade(roof, 0.22));
-      shingles(ctx, [[2, eave], [w * 0.23, ridge + 12], [w * 0.77, ridge + 12], [w - 2, eave]], roof, ridge + 12, eave, w, rng('roof' + s.structure_id));
-      for (let x = w * 0.2; x < w * 0.8; x += 11) blob(ctx, x + 5, ridge + 3, 6, 5, shade(roof, x % 22 < 11 ? 0.28 : 0.14));
-      ctx.fillStyle = 'rgba(30,20,12,0.22)'; ctx.fillRect(14, eave + 4, w - 28, 9); // eave shadow
-      for (let y = eave + 18; y < h - 22; y += 11) line(ctx, [[14, y], [w - 14, y]], 'rgba(90,60,30,0.13)', 1.5);
-      box(ctx, 2, eave - 5, w - 4, 10, 5, shade(roof, -0.3));
-      box(ctx, w * 0.68, ridge - 10, 18, 32, 3, '#8d6a55');
-      // door
-      box(ctx, w / 2 - 20, h - 58, 40, 52, 18, '#7a4b32');
-      blob(ctx, w / 2 + 11, h - 30, 3, 3, '#e8c24a');
+      const { x0, x1, side, rise, base, wallTop, ridge, door } = f;
+      const apex = x1 + side / 2;
+      // side wall and gable, in shade
+      const flank = [[x1, base], [x1 + side, base - rise], [x1 + side, wallTop - rise], [apex, ridge + 8], [x1, wallTop]];
+      poly(ctx, flank, shade(st.wall, -0.24));
+      for (let t = 9; t < base - ridge; t += 9) {
+        ctx.save(); ctx.beginPath(); flank.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); ctx.clip();
+        line(ctx, [[x1, base - t], [x1 + side, base - rise - t]], 'rgba(60,35,20,0.28)', 1.3);
+        ctx.restore();
+      }
+      poly(ctx, [[x1 + 8, wallTop + 34], [x1 + side - 7, wallTop + 34 - rise * 0.55], [x1 + side - 7, wallTop + 58 - rise * 0.55], [x1 + 8, wallTop + 58]], '#4d6d80');
+      // front wall
+      ctx.fillStyle = st.wall; ctx.fillRect(x0, wallTop, x1 - x0, base - wallTop);
+      masonry(ctx, s.kind, x0, wallTop, x1 - x0, base - wallTop, st.wall, random);
+      // stone footing and corner boards
+      for (let x = x0; x < x1; x += 17) box(ctx, x, base - 9, Math.min(16, x1 - x), 10, 3, shade('#9d9484', (random() - 0.5) * 0.3));
+      poly(ctx, [[x1, base - 9], [x1 + side, base - rise - 9], [x1 + side, base - rise], [x1, base + 1]], '#7d756a');
+      for (const x of [x0 - 1, x1 - 4]) box(ctx, x, wallTop, 6, base - wallTop - 8, 1, shade(st.wall, 0.4));
+      // front slope of the roof with overhanging eaves, and the chimney standing through it
+      const eave = wallTop + 12;
+      const slope = [[x0 - 10, eave], [x0 + 16, ridge], [apex, ridge], [x1 + 9, eave]];
+      poly(ctx, slope, roof);
+      shingles(ctx, slope, roof, ridge + 4, eave, w, rng('roof' + s.structure_id));
+      brickChimney(ctx, Math.round(w * 0.66), ridge - 16, 30);
+      // rake boards around the gable, ridge cap and fascia
+      line(ctx, [[apex, ridge], [x1 + side + 6, wallTop - rise + 8]], shade(roof, -0.1), 9);
+      line(ctx, [[apex, ridge], [x1 + side + 6, wallTop - rise + 8]], shade(roof, 0.25), 2);
+      line(ctx, [[apex, ridge], [x1 + 9, eave]], shade(roof, -0.34), 5);
+      line(ctx, [[x0 + 16, ridge], [x0 - 10, eave]], shade(roof, -0.3), 5);
+      for (let x = x0 + 16; x < apex - 4; x += 12) box(ctx, x, ridge - 5, 12.5, 8, 4, shade(roof, (x - x0) % 24 < 12 ? 0.28 : 0.12));
+      box(ctx, x0 - 11, eave - 3, x1 - x0 + 21, 7, 3, shade(roof, -0.32));
+      box(ctx, x0 - 9, eave - 3, x1 - x0 + 17, 2, 1, shade(roof, 0.2));
+      ctx.fillStyle = 'rgba(30,18,10,0.24)'; ctx.fillRect(x0, eave + 4, x1 - x0, 8); // eave shadow
+
+      doorway(ctx, door, base, st.wall, s.kind === 'house' ? shade(roof, -0.25) : '#7a4b32');
+      steps(ctx, door, base, 48);
       if (st.awning) {
         for (let i = 0; i < 10; i++) {
-          const x = 20 + i * (w - 40) / 10, sw = (w - 40) / 10;
-          box(ctx, x, h - 80, sw, 12, 0, i % 2 ? '#f6ead2' : st.awning);
-          blob(ctx, x + sw / 2, h - 68, sw / 2, 5, i % 2 ? '#f6ead2' : st.awning);
+          const x = x0 + 2 + i * (x1 - x0 - 4) / 10, sw = (x1 - x0 - 4) / 10;
+          poly(ctx, [[x + 3, eave + 3], [x + sw + 3, eave + 3], [x + sw, eave + 14], [x, eave + 14]], i % 2 ? '#f6ead2' : st.awning);
+          blob(ctx, x + sw / 2, eave + 14, sw / 2, 4, i % 2 ? '#f6ead2' : st.awning);
         }
+      } else if (s.kind === 'house') {
+        for (const x of [door - 30, door + 26]) { box(ctx, x, eave + 14, 5, base - eave - 14, 1, '#f1e6cf'); box(ctx, x - 1, base - 6, 7, 6, 1, '#cbbd9f'); }
+        const hood = [[door - 36, eave + 18], [door - 20, eave + 4], [door + 20, eave + 4], [door + 36, eave + 18]];
+        poly(ctx, hood, roof);
+        shingles(ctx, hood, shade(roof, -0.08), eave + 7, eave + 18, w, random);
+        box(ctx, door - 37, eave + 16, 74, 4, 2, shade(roof, -0.32));
       }
       if (s.kind === 'school') {
-        box(ctx, w / 2 - 22, 0, 44, 40, 6, st.wall);
-        poly(ctx, [[w / 2 - 28, 10], [w / 2, -14], [w / 2 + 28, 10]], roof);
-        blob(ctx, w / 2, 24, 9, 10, '#d9a93a');
+        box(ctx, door - 22, 4, 44, 36, 4, st.wall);
+        poly(ctx, [[door - 29, 12], [door, -8], [door + 29, 12]], roof);
+        blob(ctx, door, 26, 9, 10, '#d9a93a');
       }
       if (s.kind === 'library') {
-        poly(ctx, [[w / 2 - 56, h - 74], [w / 2, h - 106], [w / 2 + 56, h - 74]], shade(st.wall, 0.3));
-        for (const x of [w / 2 - 48, w / 2 - 32, w / 2 + 22, w / 2 + 38]) box(ctx, x, h - 74, 10, 66, 4, shade(st.wall, 0.45), '#b9ac93');
+        poly(ctx, [[door - 42, eave + 16], [door, eave - 16], [door + 42, eave + 16]], shade(st.wall, 0.3));
+        line(ctx, [[door - 42, eave + 16], [door, eave - 16], [door + 42, eave + 16]], shade(st.wall, -0.25), 3);
+        for (const x of [door - 35, door + 27]) { box(ctx, x, eave + 16, 9, base - eave - 16, 3, shade(st.wall, 0.45), '#b9ac93'); box(ctx, x - 2, base - 6, 13, 6, 1, '#cbbd9f'); }
       }
       if (s.kind === 'clinic') {
-        blob(ctx, w / 2, wallTop - 18, 24, 24, '#ffffff');
-        box(ctx, w / 2 - 6, wallTop - 34, 12, 32, 3, '#d5483f');
-        box(ctx, w / 2 - 16, wallTop - 24, 32, 12, 3, '#d5483f');
+        blob(ctx, door, wallTop - 14, 19, 19, '#ffffff');
+        box(ctx, door - 5, wallTop - 27, 10, 26, 2, '#d5483f');
+        box(ctx, door - 13, wallTop - 19, 26, 10, 2, '#d5483f');
       }
-      if (s.kind === 'workshop') { blob(ctx, 40, h - 8, 16, 8, '#7a5236'); box(ctx, w - 52, h - 22, 40, 16, 4, '#8a5f3b'); }
     }
 
-    ctx.lineWidth = 3;
-    for (const [x, y, ww, wh] of windows(s.kind)) {
-      box(ctx, x, y, ww, wh, 7, '#8fc0d4', '#6e4a2e');
-      ctx.strokeStyle = '#6e4a2e';
-      ctx.beginPath(); ctx.moveTo(x + ww / 2, y); ctx.lineTo(x + ww / 2, y + wh);
-      ctx.moveTo(x, y + wh / 2); ctx.lineTo(x + ww, y + wh / 2); ctx.stroke();
-      box(ctx, x - 3, y + wh, ww + 6, 6, 3, '#6e4a2e');
-    }
+    windows(s.kind).forEach(([x, y, ww, wh], i) => pane(ctx, x, y, ww, wh, CURTAINS[(s.structure_id + (i >> 1)) % CURTAINS.length], false));
     const label = LABEL[s.kind];
-    if (label) {
-      ctx.font = 'bold 15px Georgia, serif';
+    if (label && s.kind !== 'clinic') {
+      ctx.font = 'bold 14px Georgia, serif';
       const tw = ctx.measureText(label).width + 18;
-      const y = st.awning ? h - 104 : h - 82;
-      if (s.kind !== 'library') {
-        box(ctx, w / 2 - tw / 2, y, tw, 21, 8, '#5b3d29');
-        ctx.fillStyle = '#ffe9b8'; ctx.textAlign = 'center'; ctx.fillText(label, w / 2, y + 16);
-      }
+      const y = s.kind === 'library' ? f.wallTop - 6 : f.wallTop - 22;
+      box(ctx, f.door - tw / 2, y, tw, 20, 5, '#5b3d29', '#c8955a');
+      ctx.fillStyle = '#ffe9b8'; ctx.textAlign = 'center'; ctx.fillText(label, f.door, y + 15);
     }
     if (!['bridge', 'garden'].includes(s.kind)) sunlight(ctx, w, h);
     return c;
@@ -398,8 +604,8 @@ const TownArt = (() => {
 
   // ---------- community spaces ----------
   const AMENITY_SIZE = {
-    porch_chairs: [150, 112], window_seat: [100, 100], coat_hook: [56, 100], garden_door: [104, 124], memorial_bench: [104, 80],
-    hum_kitchen: [72, 72], hum_garden: [80, 72], hum_stairwell: [88, 80], sports_field: [288, 176], haley_chair: [64, 92],
+    porch_chairs: [190, 132], window_seat: [128, 116], coat_hook: [88, 112], garden_door: [160, 130], memorial_bench: [112, 80],
+    hum_kitchen: [72, 72], hum_garden: [80, 72], hum_stairwell: [88, 80], sports_field: [288, 176], haley_chair: [96, 96],
     fast_lane_bench: [128, 72], miso_sunbeam: [128, 150],
   };
 
@@ -410,11 +616,46 @@ const TownArt = (() => {
     for (const lx of [x + 4, x + w - 9]) box(ctx, lx, y - 24, 5, 30, 2, shade(wood, -0.3));
   }
 
-  function chair(ctx, x, y, wood) {
-    box(ctx, x - 14, y - 40, 28, 36, 6, shade(wood, -0.1));
-    for (const dx of [-7, 0, 7]) line(ctx, [[x + dx, y - 36], [x + dx, y - 10]], shade(wood, 0.18), 3);
-    for (const dx of [-12, 10]) box(ctx, x + dx, y - 2, 4, 18, 1, shade(wood, -0.35));
-    box(ctx, x - 17, y - 8, 34, 9, 4, shade(wood, 0.2));
+  /** A chair turned a little toward its neighbour: turn is -1 (faces left) or 1. */
+  function chair(ctx, x, y, wood, turn = 0) {
+    const skew = turn * 7;
+    for (const dx of [-12, 10]) line(ctx, [[x + dx - skew, y - 8], [x + dx - skew, y + 8]], shade(wood, -0.45), 3.5); // back legs
+    poly(ctx, [[x - 14 - skew, y - 42 - skew * 0.3], [x + 14 - skew, y - 42 + skew * 0.3], [x + 15 - skew * 0.4, y - 8], [x - 15 - skew * 0.4, y - 8]], shade(wood, -0.1));
+    for (const dx of [-7, 0, 7]) line(ctx, [[x + dx - skew, y - 37], [x + dx - skew * 0.5, y - 11]], shade(wood, 0.2), 3);
+    poly(ctx, [[x - 15 - skew * 0.4, y - 9], [x + 15 - skew * 0.4, y - 9], [x + 17 + skew * 0.4, y], [x - 17 + skew * 0.4, y]], shade(wood, 0.24));
+    for (const dx of [-15, 12]) box(ctx, x + dx + skew * 0.4, y - 2, 4, 18, 1, shade(wood, -0.3));
+    for (const d of [-1, 1]) line(ctx, [[x + d * 16 - skew, y - 22], [x + d * 17 + skew * 0.4, y - 17], [x + d * 16 + skew * 0.4, y - 2]], shade(wood, 0.05), 3.5);
+  }
+
+  function mug(ctx, x, y, paint) {
+    ctx.strokeStyle = paint; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x + 5, y - 5, 3, -1.4, 1.4); ctx.stroke();
+    box(ctx, x - 4, y - 10, 9, 10, 2, paint); blob(ctx, x + 0.5, y - 10, 4, 1.4, '#6b4128');
+    line(ctx, [[x - 1, y - 14], [x + 1, y - 17], [x - 1, y - 21]], 'rgba(255,255,255,0.55)', 1.2);
+  }
+
+  /** Walter's miscellaneous crate: nailed shut, roped and wax sealed. What is inside stays private. */
+  function sealedCrate(ctx, x, y) {
+    poly(ctx, [[x, y - 24], [x + 7, y - 31], [x + 38, y - 31], [x + 31, y - 24]], '#c99b6a');
+    poly(ctx, [[x + 31, y - 24], [x + 38, y - 31], [x + 38, y - 7], [x + 31, y]], '#8a6238');
+    box(ctx, x, y - 24, 31, 24, 1, '#b0814e', '#6e4a2e');
+    line(ctx, [[x + 2, y - 16], [x + 29, y - 16]], '#6e4a2e', 1); line(ctx, [[x + 2, y - 8], [x + 29, y - 8]], '#6e4a2e', 1);
+    line(ctx, [[x + 9, y - 24], [x + 9, y]], '#e2cf9e', 2); line(ctx, [[x + 9, y - 24], [x + 16, y - 31]], '#e2cf9e', 2);
+    blob(ctx, x + 9, y - 16, 4.5, 4.5, '#a8323a'); blob(ctx, x + 8, y - 17, 1.5, 1.5, '#e06a6a');
+    ctx.fillStyle = '#3f2a18'; ctx.font = 'bold 7px Georgia, serif'; ctx.textAlign = 'center'; ctx.fillText('WALTER', x + 20, y - 3);
+  }
+
+  /** The porch posts and roof, a layer of their own so people can stand and sit beneath them. */
+  function porchFront() {
+    const [w, h] = AMENITY_SIZE.porch_chairs;
+    const c = canvas(w, h), ctx = c.getContext('2d');
+    for (const x of [10, w - 18]) { box(ctx, x, 30, 8, h - 38, 2, '#9c6f45'); box(ctx, x, 30, 3, h - 38, 1, '#c8955a'); box(ctx, x - 2, h - 14, 12, 7, 1, '#6e4a2e'); }
+    for (const [x, d] of [[18, 1], [w - 18, -1]]) line(ctx, [[x, 52], [x + d * 18, 36]], '#7a5236', 4);
+    const roof = [[0, 34], [24, 4], [w - 24, 4], [w, 34]];
+    poly(ctx, roof, '#8d4a39');
+    shingles(ctx, roof, '#8d4a39', 6, 34, w, rng('porchroof'));
+    box(ctx, 22, 2, w - 44, 6, 3, '#b06a52'); box(ctx, 0, 31, w, 6, 3, '#6e4a2e');
+    sunlight(ctx, w, h);
+    return c;
   }
 
   function flowers(ctx, x, y, n, random) {
@@ -429,36 +670,67 @@ const TownArt = (() => {
     const c = canvas(w, h), ctx = c.getContext('2d');
     const random = rng(key), wood = '#a8743c';
     if (key === 'porch_chairs') {
-      box(ctx, 6, h - 34, w - 12, 30, 4, '#b98758');
-      for (let x = 18; x < w - 10; x += 16) line(ctx, [[x, h - 32], [x, h - 6]], '#8f6236', 1.5);
-      for (const x of [10, w - 18]) box(ctx, x, 22, 8, h - 30, 2, '#8a5f3b');
-      poly(ctx, [[0, 30], [22, 6], [w - 22, 6], [w, 30]], '#8d4a39');
-      shingles(ctx, [[0, 30], [22, 6], [w - 22, 6], [w, 30]], '#8d4a39', 6, 30, w, random);
-      box(ctx, 0, 28, w, 6, 3, '#6e4a2e');
-      chair(ctx, 48, h - 30, wood); chair(ctx, w - 48, h - 30, wood);
-      box(ctx, w / 2 - 8, h - 32, 16, 12, 3, '#8a5f3b'); blob(ctx, w / 2, h - 34, 5, 4, '#f1eee8');
+      // timber deck; the posts and roof are porchFront()
+      poly(ctx, [[14, h - 46], [w - 14, h - 46], [w - 2, h - 16], [2, h - 16]], '#b98758');
+      for (let y = h - 40; y < h - 17; y += 6) line(ctx, [[8, y], [w - 8, y]], '#8f6236', 1.2);
+      box(ctx, 2, h - 16, w - 4, 10, 2, '#8a5f3b');
+      for (let x = 14; x < w - 8; x += 24) box(ctx, x, h - 8, 6, 8, 1, '#5b3d29');
+      chair(ctx, 52, h - 40, wood, 1); chair(ctx, 112, h - 40, wood, -1);
+      box(ctx, 76, h - 40, 16, 4, 1, '#c8955a'); box(ctx, 82, h - 37, 4, 14, 1, '#8a5f3b');
+      mug(ctx, 79, h - 40, '#f1eee8'); mug(ctx, 90, h - 40, '#4f7cac');
+      sealedCrate(ctx, w - 56, h - 19);
     } else if (key === 'window_seat') {
-      box(ctx, 6, 8, w - 12, h - 16, 10, '#8a6a47');
-      box(ctx, 14, 16, w - 28, h - 48, 16, '#34436b', '#5b3d29');
-      blob(ctx, w - 30, 30, 8, 8, '#f6e7b0');
-      line(ctx, [[w / 2, 18], [w / 2, h - 34]], '#8a6a47', 3); line(ctx, [[16, 42], [w - 16, 42]], '#8a6a47', 3);
-      box(ctx, 8, h - 36, w - 16, 16, 7, '#b06a8c'); blob(ctx, 24, h - 38, 12, 9, '#e8c24a'); box(ctx, w - 42, h - 42, 22, 7, 2, '#4f7cac'); box(ctx, w - 40, h - 49, 20, 7, 2, '#c65f54');
-      box(ctx, 8, h - 20, w - 16, 14, 4, '#6e4a2e');
+      // a slice of the library's stone wall with a deep, lamp-lit window
+      box(ctx, 4, 6, w - 8, h - 8, 4, '#d8cfbc');
+      masonry(ctx, 'library', 4, 6, w - 8, h - 8, '#e0d8c4', random);
+      box(ctx, 0, 0, w, 10, 3, '#6f4b3c');
+      const g = ctx.createRadialGradient(w - 36, 40, 4, w - 36, 40, 70);
+      g.addColorStop(0, '#ffe7a8'); g.addColorStop(1, '#8a5a3a');
+      box(ctx, 18, 16, w - 36, 68, 18, g, '#5b3d29');
+      line(ctx, [[w / 2, 17], [w / 2, 70]], '#6e4a2e', 3); line(ctx, [[20, 40], [w - 20, 40]], '#6e4a2e', 3);
+      for (let x = 24; x < 46; x += 5) box(ctx, x, 30 + (x % 3) * 2, 4, 10 - (x % 3) * 2, 1, pick(['#4f7cac', '#c65f54', '#5b8a5a'], random));
+      line(ctx, [[w - 34, 68], [w - 34, 52]], '#5b3d29', 2.5); poly(ctx, [[w - 43, 54], [w - 25, 54], [w - 29, 43], [w - 39, 43]], '#e8a32f');
+      box(ctx, 12, h - 36, w - 24, 14, 6, '#b06a8c'); blob(ctx, 32, h - 40, 13, 9, '#e8c24a', -0.3);
+      box(ctx, w - 50, h - 42, 22, 6, 2, '#4f7cac'); box(ctx, w - 48, h - 48, 20, 6, 2, '#c65f54');
+      box(ctx, 10, h - 23, w - 20, 17, 3, '#8a5f3b'); for (const x of [18, 54, 90]) box(ctx, x, h - 19, 24, 9, 2, '#a8743c', '#6e4a2e');
+      box(ctx, w / 2 - 26, 2, 52, 12, 2, '#2f4a3a', '#d9c3a0');
+      ctx.fillStyle = '#f4ead4'; ctx.font = 'bold 7px sans-serif'; ctx.textAlign = 'center'; ctx.fillText('QUIET ZONE', w / 2, 11);
     } else if (key === 'coat_hook') {
-      box(ctx, w / 2 - 4, 12, 8, h - 18, 3, '#6e4a2e'); blob(ctx, w / 2, h - 6, 18, 5, '#5b3d29'); blob(ctx, w / 2, 12, 6, 6, '#8a5a36');
-      for (const d of [-1, 1]) line(ctx, [[w / 2, 26], [w / 2 + d * 15, 20], [w / 2 + d * 17, 14]], '#5b3d29', 4);
-      poly(ctx, [[w / 2 - 18, 22], [w / 2 - 6, 26], [w / 2 - 4, 66], [w / 2 - 26, 64]], '#4f7cac');
-      box(ctx, w / 2 + 10, 16, 10, 34, 4, '#d5574a');
+      // a slice of her house wall under a little shingled hood: the door, and the peg rail beside it
+      box(ctx, 1, 10, w - 2, h - 18, 2, '#d8c29a');
+      for (let y = 20; y < h - 12; y += 9) line(ctx, [[2, y], [w - 2, y]], '#b59a70', 1.2);
+      box(ctx, 1, h - 16, w - 2, 9, 1, '#8f887c');
+      poly(ctx, [[0, 14], [8, 1], [w - 8, 1], [w, 14]], '#8a4a3c');
+      for (let x = 8; x < w - 8; x += 12) line(ctx, [[x, 4], [x - 2, 13]], '#6b372c', 1.2);
+      box(ctx, 6, 8, 40, h - 12, 4, '#f1e6cf'); box(ctx, 11, 14, 30, h - 18, 2, '#7a4b32');
+      for (const [y, hh] of [[20, 30], [58, 36]]) box(ctx, 16, y, 20, hh, 2, '#6b3f28', '#9a6a48');
+      blob(ctx, 36, 58, 2.8, 2.8, '#e8c24a');
+      box(ctx, 48, 28, 36, 7, 2, '#8a5f3b');
+      for (const x of [56, 76]) blob(ctx, x, 36, 2.8, 2.8, '#d9a93a');
+      poly(ctx, [[53, 36], [59, 36], [68, 76], [62, 80], [50, 78], [45, 72]], '#4f7cac'); // Odette's coat
+      line(ctx, [[56, 40], [56, 76]], '#3a5f88', 1.5); poly(ctx, [[50, 38], [56, 46], [62, 38]], '#3a5f88');
+      box(ctx, 72, 37, 8, 32, 3, '#d5574a'); box(ctx, 73, 62, 6, 3, 1, '#f1eee8');
+      box(ctx, 46, h - 12, 36, 6, 2, '#6e4a2e'); blob(ctx, 56, h - 14, 6, 3, '#4a3020'); blob(ctx, 70, h - 14, 6, 3, '#4a3020');
     } else if (key === 'garden_door') {
-      for (const x of [14, w - 14]) for (let y = 40; y < h; y += 13) blob(ctx, x, y, 15, 11, pick(['#4f8a45', '#5f9e58', '#3f7f47'], random));
-      box(ctx, 24, 22, w - 48, h - 26, 28, '#e8e0ce'); box(ctx, 30, 28, w - 60, h - 34, 22, '#4f8fa0');
-      for (const dx of [-10, 0, 10]) line(ctx, [[w / 2 + dx, 50], [w / 2 + dx, h - 10]], '#3f7381', 2);
-      blob(ctx, w / 2, 48, 11, 11, '#dff0f4'); box(ctx, w / 2 - 2, 40, 4, 16, 1, '#d5483f'); box(ctx, w / 2 - 8, 46, 16, 4, 1, '#d5483f');
-      blob(ctx, w / 2 + 14, h - 44, 3.5, 3.5, '#e8c24a');
-      for (let i = 0; i < 16; i++) blob(ctx, 20 + i * (w - 40) / 15, 26 - Math.sin(Math.PI * i / 15) * 16, 7, 6, i % 3 ? '#5f9e58' : '#f2b8cc');
+      for (const x of [44, w - 44]) for (let y = 34; y < h - 14; y += 13) blob(ctx, x, y, 14, 11, pick(['#4f8a45', '#5f9e58', '#3f7f47'], random));
+      box(ctx, 52, 24, 56, h - 30, 27, '#e8e0ce'); box(ctx, 58, 30, 44, h - 36, 21, '#4f8fa0');
+      for (const dx of [-11, 0, 11]) line(ctx, [[w / 2 + dx, 54], [w / 2 + dx, h - 12]], '#3f7381', 2);
+      blob(ctx, w / 2, 50, 11, 11, '#dff0f4'); box(ctx, w / 2 - 2, 42, 4, 16, 1, '#d5483f'); box(ctx, w / 2 - 8, 48, 16, 4, 1, '#d5483f');
+      blob(ctx, w / 2 + 14, h - 40, 3.5, 3.5, '#e8c24a');
+      for (let i = 0; i < 16; i++) blob(ctx, 46 + i * 68 / 15, 28 - Math.sin(Math.PI * i / 15) * 16, 7, 6, i % 3 ? '#5f9e58' : '#f2b8cc');
+      // herb beds on both sides, with labels, and a watering can
+      for (const x of [2, w - 48]) {
+        box(ctx, x, h - 24, 46, 16, 3, '#8a5f3b'); box(ctx, x + 3, h - 27, 40, 7, 3, '#5a3f2a');
+        for (let i = 0; i < 6; i++) for (let k = 0; k < 4; k++) blob(ctx, x + 7 + i * 6.4 + (k % 2) * 3, h - 27 - k * 3.2, 3.2, 2.2, x < w / 2 ? '#6aa04f' : '#87a98a', k);
+        box(ctx, x + 17, h - 22, 12, 8, 1, '#f4ead4');
+      }
+      box(ctx, 116, h - 14, 18, 13, 4, '#7f9aa6'); line(ctx, [[132, h - 9], [146, h - 17]], '#7f9aa6', 3.5); blob(ctx, 147, h - 18, 3.5, 2.5, '#5f7a86', -0.6);
+      ctx.strokeStyle = '#5f7a86'; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(124, h - 14, 8, Math.PI, 2 * Math.PI); ctx.stroke();
     } else if (key === 'memorial_bench') {
       bench(ctx, 14, h - 28, w - 28, '#8a5a36');
-      box(ctx, w / 2 - 15, h - 49, 30, 10, 3, '#d9a93a'); line(ctx, [[w / 2 - 9, h - 45], [w / 2 + 9, h - 45]], '#6e4a2e', 1.5);
+      box(ctx, w / 2 - 19, h - 50, 38, 11, 2, '#d9a93a', '#8a6a22'); box(ctx, w / 2 - 17, h - 49, 34, 3, 1, '#f6dc8a');
+      for (const d of [-16, 16]) blob(ctx, w / 2 + d, h - 44.5, 1.2, 1.2, '#6e4a2e');
+      ctx.fillStyle = '#5b3d1e'; ctx.font = 'bold 6px Georgia, serif'; ctx.textAlign = 'center'; ctx.fillText('REMEMBERED', w / 2, h - 42);
       flowers(ctx, 16, h - 6, 8, random); flowers(ctx, w - 16, h - 6, 8, random);
     } else if (key === 'hum_kitchen') {
       box(ctx, 8, 30, w - 16, h - 34, 6, '#8f7b6a'); box(ctx, 18, 44, w - 36, 20, 8, '#2f2620');
@@ -484,19 +756,105 @@ const TownArt = (() => {
       for (const x of [2, w - 18]) { box(ctx, x, h / 2 - 22, 16, 44, 2, 'rgba(255,255,255,0.35)', '#ffffff'); }
       blob(ctx, w / 2 + 16, h / 2 + 8, 7, 7, '#f1eee8'); blob(ctx, w / 2 + 16, h / 2 + 8, 2.5, 2.5, '#2f2620');
     } else if (key === 'haley_chair') {
-      chair(ctx, w / 2, h - 20, wood);
-      poly(ctx, [[w / 2 - 14, 30], [w / 2 - 25, 40], [w / 2 - 19, 48], [w / 2 - 14, 45], [w / 2 - 14, 68], [w / 2 + 14, 68], [w / 2 + 14, 45], [w / 2 + 19, 48], [w / 2 + 25, 40], [w / 2 + 14, 30]], '#f1eee8');
-      for (const y of [36, 48, 60]) box(ctx, w / 2 - 14, y, 28, 6, 0, '#2f5fb0');
-      ctx.fillStyle = '#c8453c'; ctx.font = 'bold 9px sans-serif'; ctx.textAlign = 'center'; ctx.fillText('ROVERS', w / 2, 57);
+      chair(ctx, w / 2 + 10, h - 22, wood, 1);
+      // a Rovers jersey on a stand beside the chair, clear of whoever is sitting
+      const x = w / 2 - 22, y = h - 68;
+      line(ctx, [[x, y + 4], [x, h - 14]], shade(wood, -0.35), 4); // its own little stand
+      line(ctx, [[x - 10, h - 12], [x, h - 18], [x + 10, h - 12]], shade(wood, -0.35), 3.5);
+      poly(ctx, [[x - 14, y], [x - 24, y + 8], [x - 22, y + 30], [x - 15, y + 28], [x - 14, y + 34], [x + 13, y + 31], [x + 15, y + 12], [x + 21, y + 14], [x + 24, y + 6], [x + 13, y - 2]], '#f1eee8');
+      for (const dy of [8, 18, 28]) poly(ctx, [[x - 14, y + dy], [x + 14, y + dy - 2], [x + 14, y + dy + 3], [x - 14, y + dy + 5]], '#2f5fb0');
+      ctx.fillStyle = '#c8453c'; ctx.font = 'bold 8px sans-serif'; ctx.textAlign = 'center'; ctx.fillText('ROVERS', x, y + 17);
     } else if (key === 'fast_lane_bench') {
       box(ctx, 0, h - 16, w, 14, 3, '#6b6a70');
       for (let x = 8; x < w - 14; x += 26) box(ctx, x, h - 10, 14, 3, 1, '#f2d35c');
-      bench(ctx, 30, h - 40, w - 60, wood);
+      bench(ctx, 6, h - 40, w - 12, wood);
     } else if (key === 'miso_sunbeam') {
-      blob(ctx, w / 2, h - 22, 46, 18, '#b06a8c'); blob(ctx, w / 2, h - 22, 34, 12, '#e0a7bd');
-      blob(ctx, w / 2 - 40, h - 14, 9, 5, '#8fc0d4'); blob(ctx, w / 2 - 40, h - 15, 6, 3, '#f1eee8');
+      // warm floorboards where the sun lands, Miso's cushion and saucer
+      poly(ctx, [[22, h - 44], [w - 20, h - 44], [w - 4, h - 4], [6, h - 4]], '#b98758');
+      for (let y = h - 36; y < h - 4; y += 8) line(ctx, [[14, y], [w - 12, y]], '#8f6236', 1.2);
+      const g = ctx.createRadialGradient(w / 2 + 6, h - 24, 4, w / 2 + 6, h - 24, 50);
+      g.addColorStop(0, 'rgba(255,230,150,0.85)'); g.addColorStop(1, 'rgba(255,220,130,0)');
+      blob(ctx, w / 2 + 6, h - 24, 50, 19, g);
+      blob(ctx, w / 2 + 8, h - 25, 26, 11, '#b06a8c'); blob(ctx, w / 2 + 8, h - 27, 19, 7, '#e0a7bd');
+      blob(ctx, 30, h - 14, 13, 6.5, '#8fc0d4'); blob(ctx, 30, h - 15, 9.5, 4.5, '#f4f1ea'); blob(ctx, 30, h - 15, 5, 2.2, '#dff0f4');
     }
     if (!['sports_field', 'miso_sunbeam'].includes(key)) sunlight(ctx, w, h);
+    return c;
+  }
+
+  const PROP_SIZE = { chalkboard: [46, 62], crates: [92, 58], sawhorses: [130, 70], fence: [88, 40], barrel: [36, 48] };
+
+  /** Small things that stand in front of the town's buildings. text is for the chalkboard. */
+  function prop(key, text = []) {
+    const [w, h] = PROP_SIZE[key];
+    const c = canvas(w, h), ctx = c.getContext('2d'), random = rng(key + text.join());
+    if (key === 'chalkboard') {
+      line(ctx, [[9, 6], [3, h - 3]], '#8a5f3b', 4); line(ctx, [[w - 9, 6], [w - 3, h - 3]], '#8a5f3b', 4);
+      box(ctx, 5, 3, w - 10, h - 14, 3, '#2f3f36', '#b07d45');
+      ctx.textAlign = 'center';
+      text.forEach((t, i) => {
+        ctx.font = i ? '7px sans-serif' : 'bold 8px sans-serif'; ctx.fillStyle = i ? '#e8efe6' : '#ffe27a';
+        ctx.fillText(t, w / 2, 15 + i * 9);
+      });
+    } else if (key === 'crates') {
+      for (const [x, y, fill] of [[2, h - 2, '#e9704f'], [34, h - 2, '#8cbf5a'], [62, h - 6, '#e8c24a'], [18, h - 24, '#c65a86']]) {
+        for (let i = 0; i < 9; i++) blob(ctx, x + 5 + random() * 19, y - 20 - random() * 6, 5, 4.5, shade(fill, (random() - 0.5) * 0.3));
+        box(ctx, x, y - 18, 29, 18, 1, '#b0814e', '#6e4a2e');
+        line(ctx, [[x + 1, y - 9], [x + 28, y - 9]], '#6e4a2e', 2);
+      }
+    } else if (key === 'sawhorses') {
+      const horse = (x, y) => {
+        for (const dx of [4, 36]) { line(ctx, [[x + dx, y - 22], [x + dx - 6, y]], '#8a5f3b', 4); line(ctx, [[x + dx, y - 22], [x + dx + 6, y]], '#9c6f45', 4); }
+        box(ctx, x - 2, y - 27, 44, 7, 2, '#c8955a');
+      };
+      horse(10, h - 4); horse(76, h - 4);
+      box(ctx, 4, h - 37, 122, 7, 1, '#e0b77c', '#a8743c'); // the plank, with a spirit level on it
+      box(ctx, 46, h - 45, 40, 8, 2, '#d9a93a', '#6b5320'); box(ctx, 61, h - 43, 10, 4, 2, '#cfeecb'); blob(ctx, 66, h - 41, 1.8, 1.8, '#f4fff0');
+      for (let i = 0; i < 26; i++) blob(ctx, 20 + random() * 90, h - 4 + random() * 3, 2 + random() * 2, 1.2, '#e6c690');
+    } else if (key === 'fence') {
+      for (const y of [16, 28]) box(ctx, 0, y, w, 4, 1, '#cbbd9f');
+      for (let x = 3; x < w - 6; x += 13) { poly(ctx, [[x, 10], [x + 4, 4], [x + 8, 10], [x + 8, h - 2], [x, h - 2]], '#f1e6cf'); box(ctx, x + 5, 10, 3, h - 12, 0, '#d3c6a8'); }
+    } else {
+      blob(ctx, w / 2, h - 7, 15, 6, '#6e4a2e'); box(ctx, 3, 8, w - 6, h - 15, 9, '#9c6f45');
+      for (const y of [13, h - 16]) box(ctx, 2, y, w - 4, 4, 1, '#54545a');
+      blob(ctx, w / 2, 9, 15, 6, '#b98758');
+    }
+    sunlight(ctx, w, h);
+    return c;
+  }
+
+  /** Shade under a canopy: overlapping leaf shadows with sun flecks punched through. */
+  function dapple() {
+    const c = canvas(160, 80), ctx = c.getContext('2d'), random = rng('dapple');
+    for (let i = 0; i < 120; i++) {
+      const a = random() * Math.PI * 2, d = Math.sqrt(random());
+      blob(ctx, 80 + Math.cos(a) * d * 66, 40 + Math.sin(a) * d * 30, 7 + random() * 9, 4 + random() * 5, 'rgba(24,36,22,0.16)', random() * 3);
+    }
+    ctx.globalCompositeOperation = 'destination-out';
+    for (let i = 0; i < 55; i++) blob(ctx, 24 + random() * 112, 14 + random() * 52, 1.5 + random() * 3.5, 1 + random() * 2.2, 'rgba(0,0,0,0.75)');
+    return c;
+  }
+
+  /** Little loose things: chimney smoke, leaves, butterflies, birds and rain puddles. */
+  function fleck(kind) {
+    const c = canvas(kind === 'puddle' ? 96 : 32, kind === 'puddle' ? 40 : 32), ctx = c.getContext('2d');
+    if (kind === 'smoke') {
+      const g = ctx.createRadialGradient(16, 16, 2, 16, 16, 15);
+      g.addColorStop(0, 'rgba(236,234,230,0.95)'); g.addColorStop(1, 'rgba(236,234,230,0)');
+      ctx.fillStyle = g; ctx.fillRect(0, 0, 32, 32);
+    } else if (kind === 'leaf') {
+      blob(ctx, 16, 16, 7, 4, '#ffffff', 0.5); line(ctx, [[9, 12], [23, 20]], '#b9b9b9', 1);
+    } else if (kind === 'butterfly') {
+      for (const d of [-1, 1]) { blob(ctx, 16 + d * 6, 13, 6, 5, '#ffffff', d * 0.4); blob(ctx, 16 + d * 4, 20, 4, 4, '#ffffff'); }
+      box(ctx, 15, 9, 2, 14, 1, '#3a2c20');
+    } else if (kind === 'bird') {
+      ctx.strokeStyle = '#2f2a28'; ctx.lineWidth = 2.5; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(4, 14); ctx.quadraticCurveTo(10, 8, 16, 17); ctx.quadraticCurveTo(22, 8, 28, 14); ctx.stroke();
+      blob(ctx, 16, 17, 3.5, 2.5, '#2f2a28');
+    } else {
+      blob(ctx, 48, 20, 44, 15, 'rgba(70,92,112,0.5)'); blob(ctx, 44, 18, 36, 11, 'rgba(132,168,196,0.6)');
+      line(ctx, [[22, 15], [52, 13]], 'rgba(255,255,255,0.75)', 2.5); line(ctx, [[60, 23], [74, 22]], 'rgba(255,255,255,0.5)', 2);
+    }
     return c;
   }
 
@@ -515,15 +873,22 @@ const TownArt = (() => {
   }
 
 
-  /** Warm light in each window, drawn above the night shade. */
+  /** The same windows with lamps lit inside, laid over the building at dusk. */
+  function lit(s) {
+    const { w, h } = size(s.kind);
+    const c = canvas(w, h), ctx = c.getContext('2d');
+    windows(s.kind).forEach(([x, y, ww, wh], i) => pane(ctx, x, y, ww, wh, CURTAINS[(s.structure_id + (i >> 1)) % CURTAINS.length], true));
+    return c;
+  }
+
+  /** The soft spill of light around lit windows, added above the night shade. */
   function glow(kind) {
     const { w, h } = size(kind);
     const c = canvas(w, h), ctx = c.getContext('2d');
     for (const [x, y, ww, wh] of windows(kind)) {
       const g = ctx.createRadialGradient(x + ww / 2, y + wh / 2, 4, x + ww / 2, y + wh / 2, ww * 1.3);
-      g.addColorStop(0, 'rgba(255,206,110,0.75)'); g.addColorStop(1, 'rgba(255,170,60,0)');
+      g.addColorStop(0, 'rgba(255,196,96,0.5)'); g.addColorStop(1, 'rgba(255,160,50,0)');
       ctx.fillStyle = g; ctx.fillRect(x - ww, y - wh, ww * 3, wh * 3);
-      box(ctx, x + 3, y + 3, ww - 6, wh - 6, 4, 'rgba(255,222,140,0.9)');
     }
     return c;
   }
@@ -583,6 +948,11 @@ const TownArt = (() => {
   const words = value => (Array.isArray(value) ? value.join(' ') : String(value || '')).toLowerCase();
   // Walk cycle: frame 0 stands; 1-4 are passing and stride poses.
   const GAIT = [[0, 0, 0], [6, 0, 4], [0, 6, -4], [3, 0, 2], [0, 3, -2]];
+  // Frames past the walk cycle. turn looks toward a partner (mirrored by flipping the sprite).
+  const POSES = {
+    5: { sit: true }, 6: { turn: true, gesture: 'up' }, 7: { turn: true, nod: true }, 8: { sit: true, turn: true, gesture: 'out' },
+    9: { sit: true, turn: true, nod: true }, 10: { turn: true, gesture: 'out' }, 11: { turn: true }, 12: { sit: true, turn: true },
+  };
 
   function line(ctx, pts, stroke, width) {
     ctx.strokeStyle = stroke; ctx.lineWidth = width; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
@@ -621,16 +991,19 @@ const TownArt = (() => {
     const footwear = words(look.footwear), outerwear = words(look.outerwear), nails = words(look.nails);
     const slouch = has(look.posture, /slouch|hunch|stoop/), upright = has(look.posture, /upright|straight|tall|proud/);
     const cx = 48;
-    const [liftL, liftR, swing] = GAIT[frame || 0];
+    const [liftL, liftR, swing] = GAIT[frame || 0] || GAIT[0];
+    const pose = POSES[frame] || {};
+    const drop = pose.sit ? 11 : 0; // a seated body rides lower, over folded legs
 
     // Height stretches the whole figure from the feet up.
     const tall = has(look.height, /tall/) ? 1 : has(look.height, /short|small|petite/) ? 0.9 : 0.95;
     ctx.translate(0, 120 * (1 - tall)); ctx.scale(1, tall);
 
-    const headX = cx + (slouch ? 2 : 0), headDy = slouch ? 3 : upright ? -1 : 0;
+    const headX = cx + (slouch ? 2 : 0) + (pose.turn ? 3 : 0), headDy = (slouch ? 3 : upright ? -1 : 0) + (pose.nod ? 4 : 0);
+    const gaze = pose.turn ? 1.6 : 0;
 
     // hair behind the body
-    ctx.save(); ctx.translate(headX - cx, headDy);
+    ctx.save(); ctx.translate(headX - cx, headDy + drop);
     if (has(style, /long|waves|loc/)) box(ctx, cx - 28, 24, 56, 58, 22, shade(hair, -0.15));
     if (has(style, /pony/)) blob(ctx, cx + 28, 50, 10, 24, shade(hair, -0.15), -0.35);
     if (has(style, /braid/)) for (const d of [-1, 1]) for (let i = 0; i < 5; i++) blob(ctx, cx + d * (25 + i), 44 + i * 9, 7, 6, shade(hair, i % 2 ? -0.2 : 0));
@@ -639,7 +1012,13 @@ const TownArt = (() => {
     // legs
     const barelegs = dress || has(outfit, /shorts|skirt|mini|bikini/);
     const trousers = overalls ? shade(cloth, -0.15) : has(outfit, /jean|denim/) ? '#3f5f86' : goth || punk ? '#27232b' : '#4a4350';
-    [-1, 1].forEach((d, i) => {
+    if (pose.sit) for (const d of [-1, 1]) {
+      const x = cx + d * 11, lower = barelegs ? shade(skin, -0.06) : trousers;
+      box(ctx, x - 8, 103, 16, 12, 6, shade(lower, 0.14));
+      box(ctx, x - 5, 112, 10, 8, 3, shade(lower, -0.1));
+      blob(ctx, x + d, 119, 8.5, 4.5, color(footwear, '#35291f'));
+    }
+    if (!pose.sit) [-1, 1].forEach((d, i) => {
       const lift = i ? liftR : liftL, x = cx + d * 9;
       box(ctx, x - 6, 92, 12, 22 - lift, 5, barelegs ? shade(skin, -0.06) : trousers);
       if (!barelegs) line(ctx, [[x - 2, 96], [x - 2, 110 - lift]], shade(trousers, 0.18), 1.5);
@@ -664,11 +1043,14 @@ const TownArt = (() => {
         blob(ctx, x + 3 * d, 113 - lift, 3, 1.3, '#ffffff33');
       }
     });
+    ctx.translate(0, drop);
     if (look.garden_dirt) for (const d of [-1, 1]) { blob(ctx, cx + d * 9, 103, 5, 3.5, '#6b4a2acc'); blob(ctx, cx + d * 7, 108, 2, 2, '#6b4a2aaa'); }
 
     // arms, swinging opposite to the legs
     const sleeve = shade(cloth, -0.12);
     const arms = [-1, 1].map(d => ({ d, sx: cx + d * (shoulder - 2), hx: cx + d * (Math.max(shoulder, hip) + 2), hy: 92 - d * swing }));
+    if (pose.sit) for (const a of arms) { a.hx = cx + a.d * 9; a.hy = 92; }
+    if (pose.gesture) Object.assign(arms[1], pose.gesture === 'up' ? { hx: cx + shoulder + 15, hy: 66 } : { hx: cx + shoulder + 17, hy: 80 });
     for (const a of arms) {
       line(ctx, [[a.sx, 68], [a.hx, a.hy - 4]], sleeveless ? skin : sleeve, 11);
       if (sleeveless) line(ctx, [[a.sx, 67], [a.sx + a.d, 70]], sleeve, 11);
@@ -733,7 +1115,8 @@ const TownArt = (() => {
       for (const d of [-1, 1]) {
         poly(ctx, [[cx + d * (shoulder + 1), 62], [cx + d * 7, 60], [cx + d * 10, 100], [cx + d * (hip + 3), has(outerwear, /long|coat|trench|cloak/) ? 108 : 94]], over);
         line(ctx, [[cx + d * 8, 61], [cx + d * 13, 72]], shade(over, 0.25), 2);
-        line(ctx, [[cx + d * (shoulder - 1), 67], [cx + d * (Math.max(shoulder, hip) + 1), 86 - d * swing]], over, 11);
+        const a = arms[d > 0 ? 1 : 0];
+        if (!(pose.gesture && d > 0)) line(ctx, [[cx + d * (shoulder - 1), 67], [a.hx - d, a.hy - 6]], over, 11);
       }
     }
     if (acc.includes('apron')) box(ctx, cx - waist + 8, 74, waist * 2 - 16, 28, 6, '#f2e8d2', '#c9b896');
@@ -763,6 +1146,13 @@ const TownArt = (() => {
       blob(ctx, cx, 70, 2.3, 2.8, ctx.strokeStyle);
     }
 
+    if (pose.gesture) {
+      const a = arms[1];
+      line(ctx, [[a.sx, 68], [cx + shoulder + 4, 82], [a.hx, a.hy]], sleeveless ? skin : sleeve, 9);
+      blob(ctx, a.hx, a.hy, 6, 6.5, skin);
+      for (const dx of [-3, 0, 3]) line(ctx, [[a.hx + dx, a.hy - 3], [a.hx + dx * 1.5 + 2, a.hy - 9]], skin, 2.5);
+    }
+
     // head
     ctx.save(); ctx.translate(headX - cx, headDy);
     blob(ctx, cx - 24, 42, 5, 7, shade(skin, -0.08)); blob(ctx, cx + 24, 42, 5, 7, shade(skin, -0.08));
@@ -771,8 +1161,8 @@ const TownArt = (() => {
     const liner = words(look.eyeliner), makeup = minor ? '' : words(look.makeup);
     for (const d of [-1, 1]) {
       if (has(makeup, /shadow|smoky|goth|glitter/)) blob(ctx, cx + d * 9, 39, 7, 5, has(makeup, /smoky|goth|black/) ? '#2b242299' : '#8a5ea799');
-      blob(ctx, cx + d * 9, 42, 4.2, 5, '#fff'); blob(ctx, cx + d * 9, 43, 3, 3.8, eyes);
-      blob(ctx, cx + d * 9, 43.5, 1.4, 1.8, '#1f1a17');
+      blob(ctx, cx + d * 9, 42, 4.2, 5, '#fff'); blob(ctx, cx + d * 9 + gaze, 43, 3, 3.8, eyes);
+      blob(ctx, cx + d * 9 + gaze, 43.5, 1.4, 1.8, '#1f1a17');
       blob(ctx, cx + d * 9 + 1, 41, 1.1, 1.1, '#fff'); blob(ctx, cx + d * 15, 50, 4.5, 2.8, 'rgba(222,104,92,0.32)');
       line(ctx, [[cx + d * 5, 34], [cx + d * 13, 33.5]], shade(hair, -0.2), 1.6);
       if (!minor && (liner || has(makeup, /liner|goth/))) {
@@ -844,7 +1234,7 @@ const TownArt = (() => {
     const r = rng(name), derived = r() < 0.6, cat = look && look.species ? /cat/i.test(look.species) : derived;
     const coat = pick(['#d98f45', '#8d8a86', '#3c3532', '#eee3d0', '#b0764a'], r);
     const fur = color(look && look.coat_color, coat);
-    const [liftL, liftR, swing] = GAIT[frame || 0];
+    const [liftL, liftR, swing] = GAIT[frame || 0] || GAIT[0];
     ctx.strokeStyle = fur; ctx.lineWidth = 9; ctx.lineCap = 'round';
     ctx.beginPath(); ctx.moveTo(70, 96); ctx.quadraticCurveTo(92, 88 + swing, cat ? 80 : 90, (cat ? 62 : 76) + swing); ctx.stroke();
     const paws = /white/i.test(look && look.markings || '') ? '#f4efe4' : shade(fur, -0.18);
@@ -918,5 +1308,5 @@ const TownArt = (() => {
     return c;
   }
 
-  return { TILE, WORLD_W, WORLD_H, POND, STREAM, PATHS, rng, canvas, color, box, blob, poly, terrain, tree, size, building, glow, site, derivedLook, person, pet, animal, nameplate, softShadow, amenity, sunbeam, RES };
+  return { TILE, WORLD_W, WORLD_H, POND, STREAM, PATHS, rng, canvas, color, box, blob, poly, terrain, tree, size, building, lit, glow, chimney, doorOffset, porchFront, prop, dapple, fleck, site, derivedLook, person, pet, animal, nameplate, softShadow, amenity, sunbeam, RES };
 })();
