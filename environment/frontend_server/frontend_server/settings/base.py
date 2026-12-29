@@ -69,10 +69,18 @@ CHANNEL_LAYERS = {
     },
 }
 
+# SQLite lives on the Railway volume mounted at /data so it survives deploys.
+DATA_DIR = '/data'
+try:
+    os.makedirs(DATA_DIR, exist_ok=True)
+except PermissionError:
+    # Non-root machines (CI) can import settings; opening the database still fails loudly.
+    pass
+
 DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': os.path.join(BASE_DIR, 'db.sqlite3'),
+        'NAME': os.path.join(DATA_DIR, 'db.sqlite3'),
     }
 }
 

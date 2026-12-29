@@ -1,14 +1,36 @@
 """
 Agent state and registration for Agent World.
 """
+import asyncio
 import json
 import logging
 import threading
 import uuid
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 logger = logging.getLogger("agentworld.agents")
+
+_db_writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="agent-db")
+
+
+def _run_db(fn, *args):
+    """
+    Run a database write and wait for it. Django refuses ORM calls on a thread
+    with a running event loop (MCP tools, NPC ticks), so those go to a worker.
+    """
+    def call():
+        from django.db import close_old_connections
+        close_old_connections()
+        fn(*args)
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        call()
+    else:
+        _db_writer.submit(call).result()
 
 
 @dataclass
@@ -99,11 +121,12 @@ class AgentRegistry:
 
     def save_agent(self, agent_id: str):
         """Persist a single agent's state to database."""
+        _run_db(self._save_one, agent_id)
+
+    def _save_one(self, agent_id: str):
         agent = self.agents.get(agent_id)
         if not agent:
             return
-        from django.db import close_old_connections
-        close_old_connections()
         try:
             from world.models import AgentRecord
             AgentRecord.objects.update_or_create(
@@ -128,12 +151,14 @@ class AgentRegistry:
 
     def save_all(self):
         """Persist all agents to database."""
-        from django.db import close_old_connections, transaction
-        close_old_connections()
+        _run_db(self._save_all)
+
+    def _save_all(self):
+        from django.db import transaction
         try:
             with transaction.atomic():
                 for agent_id in list(self.agents.keys()):
-                    self.save_agent(agent_id)
+                    self._save_one(agent_id)
         except Exception as e:
             logger.error(f"Failed to save all agents: {e}")
 
