@@ -308,3 +308,46 @@ def test_closet_migration_is_idempotent_and_touches_only_the_closet():
     assert len(closet) == 4
     before.pop("wardrobe_json")
     assert after == before
+
+
+@pytest.mark.django_db(transaction=True)
+def test_clerk_secret_is_forgiving_about_pasting_and_every_attempt_is_recorded(
+        world, monkeypatch, caplog, tmp_path, settings):
+    engine, app = world
+    settings.DATA_DIR = str(tmp_path)
+    monkeypatch.setattr("world.backup.snapshot", lambda db, folder: __file__)
+    monkeypatch.setenv("CLERK_TOKEN", f' "{CLERK}"\n')
+
+    async def send(tool, header, **arguments):
+        context = SimpleNamespace(request_context=SimpleNamespace(
+            request=SimpleNamespace(headers={"authorization": header})))
+        function = app._tool_manager.get_tool(tool)
+        arguments[function.context_kwarg] = context
+        return json.loads(await function.fn(**arguments))
+
+    async def scenario():
+        ada = (await arrive(app, "Ada"))["Ada"]
+        for header in (f"Bearer {CLERK}", f"  bEaReR  '{CLERK}' ", f'"Bearer {CLERK}"'):
+            assert "result" in await send("snapshot_db", header)
+        assert (await send("snapshot_db", "Bearer wrong-secret"))["error"] == "Not authorized"
+        await send("tally_and_advance_tick", f"Bearer {CLERK}")
+        await send("manage_institution", "Bearer wrong-secret", action="create",
+                   agent_api_key=ada["agent_api_key"])
+        # Ordinary resident calls are not clerk attempts.
+        await call(app, "register_voter", citizen_id=ada["citizen_id"],
+                   agent_api_key=ada["agent_api_key"])
+        await call(app, "manage_institution", action="list")
+        return (await call(app, "get_clerk_audit_log"))["entries"]
+
+    with caplog.at_level("INFO", logger="agentworld.clerk"):
+        entries = asyncio.run(scenario())
+
+    assert [(e["action"], e["outcome"], e["caller_label"], e["tick_id"])
+            for e in reversed(entries)] == [
+        ("snapshot_db", "success", "clerk", 0)] * 3 + [
+        ("snapshot_db", "rejected", "unknown", 0),
+        ("tally_and_advance_tick", "success", "clerk", 1),
+        ("manage_institution.create", "rejected", "resident: Ada", 1)]
+    assert "header_present=True" in caplog.text and "match=False" in caplog.text
+    assert CLERK not in caplog.text and "wrong-secret" not in caplog.text
+    assert CLERK not in json.dumps(entries)

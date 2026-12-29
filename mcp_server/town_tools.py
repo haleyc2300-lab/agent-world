@@ -10,6 +10,7 @@ import asyncio
 from asgiref.sync import sync_to_async
 from mcp.server.fastmcp import Context, FastMCP
 
+from mcp_server.clerk import clerk_authorized, clerk_gate
 from world import phone, society, town
 from world.agents import AgentState
 from world.engine import MAX_AGENTS, WorldEngine
@@ -17,7 +18,7 @@ from world.npcs import NPC_PERSONALITIES
 from world.safe_json import safe_dumps
 
 
-def register_town_tools(app: FastMCP, engine: WorldEngine, lock: asyncio.Lock, clerk_authorized):
+def register_town_tools(app: FastMCP, engine: WorldEngine, lock: asyncio.Lock):
 
     def reply(result) -> str:
         return safe_dumps({"result": result})
@@ -32,9 +33,16 @@ def register_town_tools(app: FastMCP, engine: WorldEngine, lock: asyncio.Lock, c
         engine.agents.mark_active(agent.id)
         return agent.id
 
-    def actor(ctx, citizen_id: str, agent_api_key: str, clerk_token: str) -> tuple[str, bool]:
+    def label(agent_api_key: str) -> str:
+        """Who is calling, for the clerk audit log."""
+        agent = engine.agents.get_by_api_key(agent_api_key) if agent_api_key else None
+        return f"resident: {agent.name}" if agent else "unknown"
+
+    async def actor(ctx, action: str, citizen_id: str, agent_api_key: str,
+                    clerk_token: str) -> tuple[str, bool]:
         """(citizen_id, acting as clerk)"""
-        clerk = clerk_authorized(ctx, clerk_token)
+        clerk = await clerk_gate(ctx, clerk_token, action, label(agent_api_key),
+                                 required=not agent_api_key)
         if agent_api_key:
             return resident(agent_api_key, citizen_id), clerk
         if not clerk:
@@ -107,7 +115,7 @@ def register_town_tools(app: FastMCP, engine: WorldEngine, lock: asyncio.Lock, c
             household_id: int | None = None, household_name: str = "", home_zone: str = "",
             ownership: str = "rent", rent_per_tick: int = 2, pet_id: str = "") -> str:
         async def work():
-            who, clerk = actor(ctx, citizen_id, agent_api_key, clerk_token)
+            who, clerk = await actor(ctx, "update_life_and_household", citizen_id, agent_api_key, clerk_token)
             return await read(
                 town.update_life, who, action, job_title=job_title, shift_zone=shift_zone,
                 school_enrolled=school_enrolled, emotion=emotion, intensity=intensity,
@@ -184,7 +192,7 @@ def register_town_tools(app: FastMCP, engine: WorldEngine, lock: asyncio.Lock, c
             clerk_token: str = "", item_id: int | None = None, book_id: int | None = None,
             title: str = "", topic: str = "", summary: str = "", to_citizen_id: str = "") -> str:
         async def work():
-            who, _ = actor(ctx, citizen_id, agent_api_key, clerk_token)
+            who, _ = await actor(ctx, "shop_or_read_book", citizen_id, agent_api_key, clerk_token)
             return await read(town.shop_or_read, who, action, item_id=item_id, book_id=book_id,
                               title=title, topic=topic, summary=summary,
                               to_citizen_id=to_citizen_id)
@@ -204,7 +212,8 @@ def register_town_tools(app: FastMCP, engine: WorldEngine, lock: asyncio.Lock, c
             contract_id: int | None = None, outcome: str = "") -> str:
         async def work():
             if action == "resolve":
-                if not clerk_authorized(ctx, clerk_token):
+                if not await clerk_gate(ctx, clerk_token, "trade_or_contract.resolve",
+                                        label(agent_api_key)):
                     raise ValueError("Not authorized")
                 who, clerk = None, True
             else:
@@ -228,7 +237,7 @@ def register_town_tools(app: FastMCP, engine: WorldEngine, lock: asyncio.Lock, c
             clerk_token: str = "", structure_id: int | None = None, name: str = "",
             kind: str = "", zone: str = "", materials_cost: int = 40) -> str:
         async def work():
-            who, _ = actor(ctx, citizen_id, agent_api_key, clerk_token)
+            who, _ = await actor(ctx, "build_or_repair_structure", citizen_id, agent_api_key, clerk_token)
             site = await read(town.build, who, action, structure_id=structure_id, name=name,
                               kind=kind, zone=zone, materials_cost=materials_cost,
                               grid=engine.grid)
@@ -256,7 +265,7 @@ def register_town_tools(app: FastMCP, engine: WorldEngine, lock: asyncio.Lock, c
             clerk_token: str = "", event_id: int | None = None, title: str = "",
             kind: str = "", zone: str = "") -> str:
         async def work():
-            who, _ = actor(ctx, citizen_id, agent_api_key, clerk_token)
+            who, _ = await actor(ctx, "post_or_rsvp_event", citizen_id, agent_api_key, clerk_token)
             return await read(town.event, who, action, event_id=event_id, title=title,
                               kind=kind, zone=zone, grid=engine.grid)
         return await run(work, announce=lambda e: f"{e['title']}: {e['status']}")
@@ -276,11 +285,18 @@ def register_town_tools(app: FastMCP, engine: WorldEngine, lock: asyncio.Lock, c
             name: str = "", mandate: str = "", holder_ids: list[str] | None = None,
             term_ticks: int = 8, budget: int = 0, ruling: str = "") -> str:
         async def work():
-            who, clerk = None, clerk_authorized(ctx, clerk_token)
-            if agent_api_key:
-                who = resident(agent_api_key, citizen_id)
-            elif action in ("join", "leave"):
-                who, clerk = actor(ctx, citizen_id, "", clerk_token)
+            who = None
+            if action in ("join", "leave") and not agent_api_key:
+                who, clerk = await actor(ctx, "manage_institution", citizen_id, "", clerk_token)
+            else:
+                # "rule" is also open to a sitting judge, who is judged by town.institution.
+                needs_clerk = action in ("create", "appoint", "set_mandate", "set_budget") or (
+                    action == "rule" and not agent_api_key)
+                clerk = await clerk_gate(
+                    ctx, clerk_token, f"manage_institution.{action[:20]}",
+                    label(agent_api_key), required=needs_clerk)
+                if agent_api_key:
+                    who = resident(agent_api_key, citizen_id)
             return await read(town.institution, who, action, institution_id=institution_id,
                               kind=kind, name=name, mandate=mandate, holder_ids=holder_ids,
                               term_ticks=term_ticks, budget=budget, ruling=ruling, by_clerk=clerk)
@@ -301,7 +317,7 @@ def register_town_tools(app: FastMCP, engine: WorldEngine, lock: asyncio.Lock, c
         async def work():
             if action == "apply":
                 return await read(town.apply_newcomer, name, background, requested_role, appearance)
-            if not clerk_authorized(ctx, clerk_token):
+            if not await clerk_gate(ctx, clerk_token, f"apply_or_review_newcomer.{action[:20]}"):
                 raise ValueError("Not authorized")
             from world.models import Newcomer
             if action == "list":
@@ -341,7 +357,7 @@ def register_town_tools(app: FastMCP, engine: WorldEngine, lock: asyncio.Lock, c
             ctx: Context, citizen_id: str, to_id: str, kind: str = "text", body: str = "",
             duration_sec: int = 0, agent_api_key: str = "", clerk_token: str = "") -> str:
         async def work():
-            who, _ = actor(ctx, citizen_id, agent_api_key, clerk_token)
+            who, _ = await actor(ctx, "send_text_or_call", citizen_id, agent_api_key, clerk_token)
             return await read(phone.send, who, to_id, kind, body, duration_sec)
         return await run(work, announce=lambda m: (
             f"{m['from_name']} {'texted' if m['kind'] == 'text' else 'called'} {m['to_name']}"))
@@ -357,7 +373,7 @@ def register_town_tools(app: FastMCP, engine: WorldEngine, lock: asyncio.Lock, c
             ctx: Context, citizen_id: str, action: str = "create", body: str = "",
             post_id: int | None = None, agent_api_key: str = "", clerk_token: str = "") -> str:
         async def work():
-            who, _ = actor(ctx, citizen_id, agent_api_key, clerk_token)
+            who, _ = await actor(ctx, "post_social_update", citizen_id, agent_api_key, clerk_token)
             return await read(phone.post, who, action, body=body, post_id=post_id)
         announce = None
         if action == "create":
@@ -392,7 +408,7 @@ def register_town_tools(app: FastMCP, engine: WorldEngine, lock: asyncio.Lock, c
     async def register_voter(ctx: Context, citizen_id: str, agent_api_key: str = "",
                              clerk_token: str = "") -> str:
         async def work():
-            who, _ = actor(ctx, citizen_id, agent_api_key, clerk_token)
+            who, _ = await actor(ctx, "register_voter", citizen_id, agent_api_key, clerk_token)
             return await read(phone.register_voter, who)
         return await run(work)
 
@@ -407,7 +423,7 @@ def register_town_tools(app: FastMCP, engine: WorldEngine, lock: asyncio.Lock, c
     async def get_resident_phone_dossier(ctx: Context, citizen_id: str, agent_api_key: str = "",
                                          clerk_token: str = "") -> str:
         try:
-            who, _ = actor(ctx, citizen_id, agent_api_key, clerk_token)
+            who, _ = await actor(ctx, "get_resident_phone_dossier", citizen_id, agent_api_key, clerk_token)
             return reply(await read(phone.dossier, who, engine))
         except ValueError as e:
             return safe_dumps({"error": str(e)})
