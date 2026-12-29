@@ -11,6 +11,7 @@ from world.models import (
     Book, ChronicleEntry, CitizenLife, Household, Institution, Marriage, ShopItem,
     SocietyCitizen, Structure, TownEvent, Wildlife,
 )
+from world.ripples import ripples
 from world.town import (
     EMOTIONS, MINOR_STAGES, age_years, clamp, dump, enforce_eligibility, feel, is_pet, life_of,
     load, resources, seed, stage_for, writes,
@@ -65,7 +66,7 @@ def run_tick() -> dict:
         _age(life, tick, pet, names[citizen.pk], notes)
         _work(town, life, pet)
         mood = load(life.mood_json, {})
-        life.mood_json = dump({e: max(0, mood.get(e, 0) - 5) for e in EMOTIONS})
+        life.mood_json = dump({e: max(0, mood.get(e, 0) - 5) for e in EMOTIONS + ("stress",)})
         if town.holiday_name:
             feel(life, "surprise", 10)
             feel(life, "love", 5)
@@ -76,6 +77,7 @@ def run_tick() -> dict:
             _bury(town, citizen, life, lives, names, notes)
 
     _events(town, lives, boosts, notes)
+    strains = ripples(town, rng, citizens, lives, names, notes)
     _restock()
     _wildlife(rng)
     _terms(tick, lives, notes)
@@ -102,7 +104,7 @@ def run_tick() -> dict:
         tick_id=tick, defaults={"headline": headline, "summary": summary[:4000]})
     return {"tick_id": tick, "headline": headline, "season": town.season,
             "weather": town.weather, "temperature_c": town.temperature_c,
-            "holiday_name": town.holiday_name, "boosts": boosts}
+            "holiday_name": town.holiday_name, "boosts": boosts, "strains": strains}
 
 
 def _upkeep(town, lives, notes):
@@ -159,7 +161,12 @@ def _body(town, rng, life, pet, name, notes):
 
     state = load(life.addiction_state_json, {})
     for substance, habit in list(state.items()):
+        habit["withdrawal"] = not habit.get("used") and habit.get("level", 0) >= 3
+        if habit["withdrawal"]:
+            life.fatigue = clamp(life.fatigue + 8)
+            feel(life, "stress", 15)
         if not habit.get("used"):
+            habit["tolerance"] = max(0, habit.get("tolerance", 0) - 1)
             if habit.get("level", 0) >= 3:  # withdrawal
                 life.health = clamp(life.health - (1 if habit.get("recovering") else 3))
                 feel(life, "anger", 10)

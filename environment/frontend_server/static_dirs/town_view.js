@@ -32,7 +32,8 @@ function lookOf(agent) {
   const c = citizen(agent.id);
   const chosen = c && c.appearance && Object.keys(c.appearance).length ? c.appearance : null;
   // A closet change before choosing looks only records the outfit, so fill in the rest.
-  return { ...TownArt.derivedLook(agent.name), ...chosen, weight: c ? c.weight : 0, age: c && c.age !== undefined ? c.age : 25 };
+  const minor = !!c && ['infant', 'child', 'teen'].includes(c.age_stage);
+  return { ...TownArt.derivedLook(agent.name), ...chosen, minor };
 }
 
 function pillOf(c) {
@@ -42,9 +43,10 @@ function pillOf(c) {
   return c.vote ? c.vote.toUpperCase() : '';
 }
 
+/** Display scale for a person texture, which is painted at TownArt.RES resolution. */
 function scaleOf(c) {
   const stage = c && c.age_stage;
-  return 0.64 * ({ infant: 0.5, child: 0.7, teen: 0.86 }[stage] || 1);
+  return 0.64 / TownArt.RES * ({ infant: 0.5, child: 0.7, teen: 0.86 }[stage] || 1);
 }
 
 function textureFor(scene, key, make) {
@@ -54,10 +56,10 @@ function textureFor(scene, key, make) {
 
 function personTextures(scene, agent) {
   const c = citizen(agent.id), pet = c && c.pet;
-  const look = pet ? {} : lookOf(agent);
+  const look = pet ? c.appearance || {} : lookOf(agent);
   const sig = (pet ? 'pet:' : 'person:') + agent.name + JSON.stringify(look);
-  return [0, 1, 2].map(f => textureFor(scene, sig + ':' + f,
-    () => pet ? TownArt.pet(agent.name, f) : TownArt.person(look, f)));
+  return [0, 1, 2, 3, 4].map(f => textureFor(scene, sig + ':' + f,
+    () => pet ? TownArt.pet(agent.name, f, look) : TownArt.person(look, f)));
 }
 
 // ============================================================
@@ -73,6 +75,9 @@ class TownScene extends Phaser.Scene {
     this.animals = {};
     this.season = null;
     this.trees = [];
+    this.amenities = {};
+    this.sunShadows = [];
+    textureFor(this, 'softshadow', () => TownArt.softShadow());
     this.center = { x: 68 * TILE, y: 44 * TILE };
 
     const ground = this.textures.createCanvas('ground', WORLD_W / 2, WORLD_H / 2);
@@ -80,6 +85,7 @@ class TownScene extends Phaser.Scene {
     this.add.image(0, 0, 'ground').setOrigin(0).setScale(2).setDepth(DEPTH.ground);
     this.ripples = this.add.graphics().setDepth(DEPTH.water);
     this.festive = this.add.graphics().setDepth(DEPTH.glow);
+    this.bunting = this.add.graphics().setDepth(DEPTH.shade - 1);
     this.shade = this.add.rectangle(0, 0, WORLD_W, WORLD_H, 0x10153a, 0).setOrigin(0).setDepth(DEPTH.shade);
     this.lamps = [[47, 41], [47, 51], [58, 34], [72, 35], [96, 34], [50, 55], [70, 58], [88, 58], [34, 45], [110, 30]].map(([x, y]) => {
       this.add.rectangle(x * TILE, y * TILE, 6, 44, 0x4a3b2e).setOrigin(0.5, 1).setDepth(DEPTH.world + y * TILE);
@@ -109,8 +115,8 @@ class TownScene extends Phaser.Scene {
     });
     this.input.on('pointerup', (p, over) => {
       if (drag && drag.moved < 6 && over.length) {
-        const name = over[over.length - 1].getData('agent');
-        if (name) { this.selectAgent(name); openAgentDetail(name); }
+        const id = over[over.length - 1].getData('agent');
+        if (id) { this.selectAgent(id); openAgentDetail(id); }
       }
       drag = null;
     });
@@ -154,11 +160,70 @@ class TownScene extends Phaser.Scene {
     for (const [x, y] of spots.sort((a, b) => a[1] - b[1])) {
       if (Math.hypot(x - TownArt.POND.x, y - TownArt.POND.y) < 6) continue;
       const variant = Math.floor(random() * 3), scale = 0.75 + random() * 0.45;
-      this.add.ellipse(x * TILE, y * TILE, 66 * scale, 24 * scale, 0x1d3018, 0.24).setDepth(DEPTH.shadow);
+      const shadow = this.shadow(x * TILE, y * TILE, 90 * scale, 34 * scale);
       const tree = this.add.image(x * TILE, y * TILE + 6, this.treeKey(variant))
         .setOrigin(0.5, 0.92).setScale(scale).setDepth(DEPTH.world + y * TILE);
-      tree.setData({ variant, phase: random() * 6.28 });
+      tree.setData({ variant, phase: random() * 6.28, shadow });
       this.trees.push(tree);
+    }
+  }
+
+  /** A soft contact shadow that leans away from the sun. */
+  shadow(x, y, w, h, lean = true) {
+    const image = this.add.image(x, y, 'softshadow').setDisplaySize(w, h).setDepth(DEPTH.shadow);
+    if (lean) this.sunShadows.push({ image, x, w, h });
+    return image;
+  }
+
+  // ---------- community spaces ----------
+  syncAmenities() {
+    for (const a of town().amenities || []) {
+      if (this.amenities[a.key]) { this.amenities[a.key].data = a; continue; }
+      const { x, y } = tilePx(a.x, a.y);
+      const flat = a.key === 'sports_field' || a.key === 'miso_sunbeam';
+      const image = this.add.image(x, y, textureFor(this, 'amenity-' + a.key, () => TownArt.amenity(a.key)))
+        .setOrigin(0.5, flat ? 0.75 : 1).setDepth(flat ? DEPTH.decor : DEPTH.world + y - 6);
+      if (!flat) this.shadow(x, y - 4, image.width * 1.1, 30);
+      const label = this.label(x, y + 14, a.name, '#fff3d0').setFontSize(12).setVisible(false);
+      const entry = this.amenities[a.key] = { data: a, image, label };
+      image.setInteractive({ useHandCursor: true });
+      image.on('pointerover', () => {
+        const names = entry.data.names && entry.data.names.length ? '\n' + entry.data.names.join(' · ') : '';
+        label.setText(`${entry.data.name}\n${entry.data.description}${names}`).setAlign('center').setWordWrapWidth(280).setOrigin(0.5, 0).setVisible(true);
+      });
+      image.on('pointerout', () => label.setVisible(false));
+      if (a.key === 'miso_sunbeam') {
+        this.sunbeam = this.add.image(x, y + 34, textureFor(this, 'sunbeam', () => TownArt.sunbeam()))
+          .setOrigin(0.56, 1).setDepth(DEPTH.glow - 1).setBlendMode('ADD');
+      }
+    }
+  }
+
+  /** Flags strung between neighbouring buildings while a festival or town event is on. */
+  syncBunting() {
+    const res = town().resources || {};
+    const on = !!res.holiday_name || (town().events || []).some(e => Math.abs(e.tick_id - res.tick_id) <= 4);
+    const done = (town().structures || []).filter(s => s.progress_pct >= 100 && !['bridge', 'garden', 'monument', 'watchtower'].includes(s.kind))
+      .sort((a, b) => a.x - b.x);
+    const signature = on + done.map(s => s.structure_id).join();
+    if (signature === this.buntingSignature) return;
+    this.buntingSignature = signature;
+    const g = this.bunting; g.clear();
+    if (!on) return;
+    const colors = [0xe9605a, 0xf2c14a, 0x5aa9c9, 0x8cbf5a, 0xd58ac0];
+    for (const a of done) {
+      const b = done.filter(s => s.x > a.x && s.x - a.x < 18 && Math.abs(s.y - a.y) < 8).sort((p, q) => p.x - q.x)[0];
+      if (!b) continue;
+      const end = (s, side) => ({ x: s.x * TILE + side * TownArt.size(s.kind).w * 0.4, y: tilePx(s.x, s.y).y - TownArt.size(s.kind).h * 0.55 });
+      const p = end(a, 1), q = end(b, -1), n = Math.max(6, Math.round(Math.hypot(q.x - p.x, q.y - p.y) / 22));
+      let last = p;
+      for (let i = 1; i <= n; i++) {
+        const t = i / n, x = p.x + (q.x - p.x) * t, y = p.y + (q.y - p.y) * t + Math.sin(Math.PI * t) * 34;
+        g.lineStyle(2, 0x3a2c20, 0.85); g.lineBetween(last.x, last.y, x, y);
+        const mx = (last.x + x) / 2, my = (last.y + y) / 2;
+        g.fillStyle(colors[i % colors.length], 1); g.fillTriangle(mx - 8, my, mx + 8, my, mx, my + 18);
+        last = { x, y };
+      }
     }
   }
 
@@ -181,7 +246,7 @@ class TownScene extends Phaser.Scene {
       const add = part => { b.parts.push(part); return part; };
       const flat = ['bridge', 'garden'].includes(s.kind);
       const depth = flat ? DEPTH.decor : DEPTH.world + y - 24;
-      if (!flat) add(this.add.ellipse(x, y - 4, size.w * 1.05, 44, 0x2a2418, 0.28).setDepth(DEPTH.shadow));
+      if (!flat) add(this.shadow(x, y - 4, size.w * 1.3, 66));
 
       if (s.progress_pct >= 100) {
         const image = add(this.add.image(x, y, textureFor(this, `b-${s.structure_id}-${s.kind}`, () => TownArt.building(s))).setOrigin(0.5, 1).setDepth(depth));
@@ -217,6 +282,7 @@ class TownScene extends Phaser.Scene {
 
   dropBuilding(id) {
     for (const part of this.buildings[id].parts) { this.tweens.killTweensOf(part); part.destroy(); }
+    this.sunShadows = this.sunShadows.filter(s => !this.buildings[id].parts.includes(s.image));
     delete this.buildings[id];
   }
 
@@ -258,48 +324,49 @@ class TownScene extends Phaser.Scene {
   syncPeople() {
     const list = residents(), seen = new Set(), stacked = {};
     for (const agent of list) {
-      seen.add(agent.name);
+      seen.add(agent.id);
       const c = citizen(agent.id);
       const pos = tilePx(agent.x, agent.y);
       // Fan out residents who share a tile so each stays visible and clickable.
       const n = stacked[agent.x + ',' + agent.y] = (stacked[agent.x + ',' + agent.y] || 0) + 1;
       if (n > 1) { pos.x += (n % 2 ? -1 : 1) * Math.ceil((n - 1) / 2) * 76; pos.y += (n % 2) * 10; }
-      let p = this.people[agent.name];
+      let p = this.people[agent.id];
       if (!p) {
-        p = this.people[agent.name] = {
+        p = this.people[agent.id] = {
           x: pos.x, y: pos.y, phase: TownArt.rng(agent.name)() * 6.28, bubble: null, lastAction: null,
-          shadow: this.add.ellipse(pos.x, pos.y, 34, 13, 0x1d1810, 0.3).setDepth(DEPTH.shadow),
+          shadow: this.shadow(pos.x, pos.y, 46, 18, false),
           ring: this.add.ellipse(pos.x, pos.y, 52, 24).setStrokeStyle(3, 0xffd45a).setVisible(false).setDepth(DEPTH.shadow + 1),
           sprite: this.add.image(pos.x, pos.y, personTextures(this, agent)[0]).setOrigin(0.5, 0.94),
           plate: this.add.image(pos.x, pos.y, '__DEFAULT').setOrigin(0.5, 0).setScale(0.5).setDepth(DEPTH.plate),
         };
-        p.sprite.setInteractive({ useHandCursor: true }).setData('agent', agent.name);
+        p.sprite.setInteractive({ useHandCursor: true }).setData('agent', agent.id);
       }
       p.textures = personTextures(this, agent);
       p.scale = scaleOf(c);
-      p.shadow.setScale(p.scale * 1.8);
+      p.shadow.setDisplaySize(160 * p.scale, 56 * p.scale);
       p.plate.setTexture(textureFor(this, `plate:${agent.name}:${pillOf(c)}`, () => TownArt.nameplate(agent.name, pillOf(c))));
       const away = agent.status === 'offline';
       p.sprite.setAlpha(away ? 0.78 : 1); p.plate.setAlpha(away ? 0.85 : 1);
-      p.ring.setVisible(agent.name === selectedAgent);
+      p.ring.setVisible(agent.id === selectedAgent);
       p.tx = pos.x; p.ty = pos.y;
+      p.row = (n - 1) % 3; // stagger nameplates of neighbours
 
       const act = agent.current_action || '';
       if (act.startsWith('saying: "') && act !== p.lastAction) {
         p.lastAction = act;
-        this.showSpeechBubble(agent.name, act.slice(9, -1));
+        this.showSpeechBubble(agent.id, act.slice(9, -1));
       }
     }
-    for (const name of Object.keys(this.people)) {
-      if (seen.has(name)) continue;
-      const p = this.people[name];
+    for (const id of Object.keys(this.people)) {
+      if (seen.has(id)) continue;
+      const p = this.people[id];
       for (const part of [p.sprite, p.shadow, p.ring, p.plate, p.bubble]) if (part) part.destroy();
-      delete this.people[name];
+      delete this.people[id];
     }
   }
 
-  showSpeechBubble(name, text) {
-    const p = this.people[name];
+  showSpeechBubble(id, text) {
+    const p = this.people[id];
     if (!p) return;
     if (p.bubble) p.bubble.destroy();
     const short = text.length > 120 ? text.slice(0, 120) + '…' : text;
@@ -312,12 +379,12 @@ class TownScene extends Phaser.Scene {
     this.tweens.add({ targets: bubble, alpha: 0, delay: 6000, duration: 1500, onComplete: () => { bubble.destroy(); if (p.bubble === bubble) p.bubble = null; } });
   }
 
-  selectAgent(name) {
-    selectedAgent = name;
-    for (const [n, p] of Object.entries(this.people)) p.ring.setVisible(n === name);
-    const p = this.people[name];
+  selectAgent(id) {
+    selectedAgent = id;
+    for (const [n, p] of Object.entries(this.people)) p.ring.setVisible(n === id);
+    const p = this.people[id];
     if (p) this.tweens.add({ targets: this.center, x: p.x + drawerOverlap() / 2 / currentZoom, y: p.y - 30, duration: 500, ease: 'Sine.easeInOut' });
-    document.querySelectorAll('#agent-list li').forEach(li => li.classList.toggle('selected', li.dataset.agent === name));
+    document.querySelectorAll('#agent-list li').forEach(li => li.classList.toggle('selected', li.dataset.agent === id));
   }
 
   // ---------- per frame ----------
@@ -345,13 +412,15 @@ class TownScene extends Phaser.Scene {
         const move = Math.min(distance, Math.max(90, distance * 1.2) * delta / 1000);
         p.x += dx / distance * move; p.y += dy / distance * move;
       }
-      const bob = walking ? Math.abs(Math.sin(time / 120)) * 6 : Math.sin(time / 600 + p.phase) * 1.2;
-      p.sprite.setTexture(p.textures[walking ? 1 + (Math.floor(time / 180) % 2) : 0]);
-      p.sprite.setPosition(p.x, p.y - bob).setScale(walking && dx < -4 ? -p.scale : p.scale, p.scale)
-        .setAngle(walking ? Math.sin(time / 120) * 3 : 0).setDepth(DEPTH.world + p.y);
+      const bob = walking ? Math.abs(Math.sin(time / (95 * 4) * Math.PI)) * 3.5 : 0;
+      const breath = walking ? 1 : 1 + Math.sin(time / 650 + p.phase) * 0.014;
+      p.sprite.setTexture(p.textures[walking ? [3, 1, 3, 0, 4, 2, 4, 0][Math.floor(time / 95) % 8] : 0]);
+      p.sprite.setPosition(p.x, p.y - bob).setScale(walking && dx < -4 ? -p.scale : p.scale, p.scale * breath)
+        .setAngle(walking ? Math.sin(time / 120) * 2 : 0).setDepth(DEPTH.world + p.y);
       p.shadow.setPosition(p.x, p.y);
       p.ring.setPosition(p.x, p.y);
-      p.plate.setPosition(p.x, p.y + 3).setScale(Phaser.Math.Clamp(0.45 / currentZoom, 0.5, 1)); // readable zoomed out
+      const plate = Phaser.Math.Clamp(0.45 / currentZoom, 0.5, 1); // readable zoomed out
+      p.plate.setScale(plate).setPosition(p.x, p.y + 3 + p.row * 31 * plate);
       if (p.bubble) p.bubble.setPosition(p.x, p.y - 86);
     }
 
@@ -380,6 +449,13 @@ class TownScene extends Phaser.Scene {
       const t = (time / 2600 + i / 7) % 1;
       const x = (POND.x + Math.sin(i * 2.4) * POND.rx * 0.55) * TILE, y = (POND.y + Math.cos(i * 1.7) * POND.ry * 0.5) * TILE;
       g.lineStyle(2, 0xffffff, 0.55 * (1 - t)); g.strokeEllipse(x, y, 12 + t * 50, 5 + t * 20);
+    }
+    // wavering reflections that glint on the pond
+    for (let i = 0; i < 14; i++) {
+      const x = (POND.x + Math.sin(i * 5.1) * POND.rx * 0.66) * TILE + Math.sin(time / 900 + i) * 9;
+      const y = (POND.y + Math.cos(i * 3.3) * POND.ry * 0.62) * TILE;
+      g.fillStyle(0xeaf8ff, 0.12 + 0.22 * Math.max(0, Math.sin(time / 700 + i * 2)));
+      g.fillEllipse(x, y, 30 + Math.sin(time / 500 + i) * 10, 3);
     }
     for (let s = 0; s < STREAM.length - 1; s++) {
       for (let i = 0; i < 5; i++) {
@@ -411,11 +487,22 @@ class TownScene extends Phaser.Scene {
     if (overcast > alpha) { color = 0x3a4660; alpha = overcast; }
     this.shade.setFillStyle(color, alpha);
 
+    // The sun rises in the east, so morning shadows lean west and evening ones east.
+    const sun = hour > 5.5 && hour < 19.5 && !overcast ? 1 : 0.25;
+    const lean = Phaser.Math.Clamp((hour - 12) / 6, -1, 1) * sun;
+    for (const s of this.sunShadows) {
+      const stretch = 1 + Math.abs(lean) * 0.45;
+      s.image.setDisplaySize(s.w * stretch, s.h).setX(s.x + lean * s.w * 0.24).setAlpha(0.65 + sun * 0.35);
+    }
+    if (this.sunbeam) this.sunbeam.setAlpha(hour >= 6 && hour < 18 && !overcast ? 0.65 : 0.2);
+
     const dark = hour < 6 || hour >= 18.5 ? 1 : hour < 7.5 || hour >= 17 ? 0.6 : overcast > 0.1 ? 0.5 : 0.18;
     for (const b of Object.values(this.buildings)) if (b.glow) b.glow.setAlpha(dark);
     for (const lamp of this.lamps) lamp.setAlpha(dark > 0.5 ? dark : 0);
     this.drawHoliday(res.holiday_name);
     weather.set(res.weather, res.season);
+    this.syncBunting();
+    birdsong.hour(hour);
   }
 
   drawHoliday(name) {
@@ -498,6 +585,45 @@ const weather = (() => {
 })();
 
 // ============================================================
+// BIRDSONG (synthesised; silent until the button is clicked)
+// ============================================================
+const birdsong = (() => {
+  const button = document.getElementById('birdsong');
+  let audio = null, on = false, hour = 6, timer = null;
+  const morning = () => hour >= 5 && hour < 10.5;
+  function chirp() {
+    const start = audio.currentTime + 0.05, base = 2400 + Math.random() * 1600;
+    for (let i = 0; i < 2 + Math.floor(Math.random() * 4); i++) {
+      const at = start + i * 0.13, osc = audio.createOscillator(), gain = audio.createGain();
+      osc.frequency.setValueAtTime(base, at);
+      osc.frequency.exponentialRampToValueAtTime(base * (1.15 + Math.random() * 0.3), at + 0.08);
+      gain.gain.setValueAtTime(0.0001, at);
+      gain.gain.exponentialRampToValueAtTime(0.025, at + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.1);
+      osc.connect(gain).connect(audio.destination);
+      osc.start(at); osc.stop(at + 0.12);
+    }
+  }
+  function loop() {
+    if (!on) return;
+    if (morning()) chirp();
+    timer = setTimeout(loop, 700 + Math.random() * 2600);
+  }
+  function label() {
+    button.textContent = !on ? 'Birdsong off' : morning() ? 'Birdsong on' : 'Birdsong on (mornings)';
+    button.setAttribute('aria-pressed', on);
+  }
+  button.addEventListener('click', () => {
+    on = !on;
+    clearTimeout(timer);
+    if (on) { audio = audio || new AudioContext(); audio.resume(); loop(); }
+    else if (audio) audio.suspend();
+    label();
+  });
+  return { hour(h) { hour = h; label(); } };
+})();
+
+// ============================================================
 // MINIMAP
 // ============================================================
 const minimapBase = TownArt.canvas(200, 143);
@@ -528,8 +654,8 @@ function drawMinimap() {
   }
   for (const a of residents()) {
     ctx.beginPath();
-    ctx.arc(a.x * TILE * sx, a.y * TILE * sy, a.name === selectedAgent ? 4 : 2.5, 0, Math.PI * 2);
-    ctx.fillStyle = a.name === selectedAgent ? '#ffd700' : '#ffffff';
+    ctx.arc(a.x * TILE * sx, a.y * TILE * sy, a.id === selectedAgent ? 4 : 2.5, 0, Math.PI * 2);
+    ctx.fillStyle = a.id === selectedAgent ? '#ffd700' : '#ffffff';
     ctx.fill(); ctx.strokeStyle = '#000'; ctx.lineWidth = 0.7; ctx.stroke();
   }
   const view = gameScene.cameras.main.worldView;
@@ -572,6 +698,7 @@ function connectWS() {
     worldState = data;
     gameScene.syncStructures();
     gameScene.syncWildlife();
+    gameScene.syncAmenities();
     gameScene.syncPeople();
     gameScene.applyLight();
     updateHeader();
@@ -583,7 +710,8 @@ function connectWS() {
       lastEvents.add(key);
       addEventToFeed(evt);
       const said = evt.type === 'message' && (evt.description || '').match(/^(.+?):\s(.+)$/);
-      if (said) gameScene.showSpeechBubble(said[1], said[2]);
+      const speaker = said && (worldState.all_agents || []).find(a => a.name === said[1]);
+      if (speaker) gameScene.showSpeechBubble(speaker.id, said[2]);
     }
     if (lastEvents.size > 200) lastEvents = new Set([...lastEvents].slice(-100));
     if (detailAgent) { updateAgentDetail(); loadDossier(); }
@@ -595,14 +723,14 @@ function updateHeader() {
   document.getElementById('clock').textContent =
     `Day ${c.day}, ${String(c.hour).padStart(2, '0')}:${String(c.minute).padStart(2, '0')}`;
   document.getElementById('town-line').textContent = r.season
-    ? `${r.holiday_name ? r.holiday_name + ' · ' : ''}${r.season}, ${r.weather}, ${r.temperature_c}°C · food ${r.food} · materials ${r.materials} · treasury ${r.treasury}`
+    ? `${r.holiday_name ? r.holiday_name + ' · ' : ''}${r.season}, ${r.weather}, ${r.temperature_c}°C · food ${r.food} · materials ${r.materials} · treasury ${r.treasury} · hygiene ${r.hygiene} · fire safety ${r.fire_safety} · utilities ${r.utilities}`
     : '';
 }
 
 let listSignature = '';
 function updateAgentList() {
   const agents = residents();
-  const signature = JSON.stringify(agents.map(a => [a.name, a.current_action, a.zone, lookOf(a), citizen(a.id)?.pet]));
+  const signature = JSON.stringify(agents.map(a => [a.id, a.name, a.current_action, a.zone, lookOf(a), citizen(a.id)?.pet]));
   if (signature === listSignature) return; // keep the list still so it stays clickable
   listSignature = signature;
   const list = document.getElementById('agent-list');
@@ -610,14 +738,14 @@ function updateAgentList() {
   document.getElementById('agent-count').textContent = `(${agents.length})`;
   for (const a of agents) {
     const li = document.createElement('li');
-    li.dataset.agent = a.name;
-    if (a.name === selectedAgent) li.classList.add('selected');
-    li.onclick = () => gameScene.selectAgent(a.name);
+    li.dataset.agent = a.id;
+    if (a.id === selectedAgent) li.classList.add('selected');
+    li.onclick = () => gameScene.selectAgent(a.id);
 
     const portrait = document.createElement('canvas');
     portrait.width = 56; portrait.height = 56;
     portrait.className = 'agent-portrait';
-    portrait.getContext('2d').drawImage(portraitOf(a), 6, 0, 84, 84, 0, 0, 56, 56);
+    portrait.getContext('2d').drawImage(portraitOf(a), 6 * TownArt.RES, 0, 84 * TownArt.RES, 84 * TownArt.RES, 0, 0, 56, 56);
 
     const info = document.createElement('div');
     info.className = 'agent-info';
@@ -631,7 +759,7 @@ function updateAgentList() {
     button.className = 'agent-detail-btn';
     button.title = `Inspect ${a.name}`;
     button.innerHTML = '&#9776;';
-    button.onclick = e => { e.stopPropagation(); gameScene.selectAgent(a.name); openAgentDetail(a.name); };
+    button.onclick = e => { e.stopPropagation(); gameScene.selectAgent(a.id); openAgentDetail(a.id); };
 
     li.append(portrait, info, zone, button);
     list.appendChild(li);
@@ -639,7 +767,8 @@ function updateAgentList() {
 }
 
 function portraitOf(agent) {
-  return citizen(agent.id)?.pet ? TownArt.pet(agent.name, 0) : TownArt.person(lookOf(agent), 0);
+  const c = citizen(agent.id);
+  return c?.pet ? TownArt.pet(agent.name, 0, c.appearance) : TownArt.person(lookOf(agent), 0);
 }
 
 const EVENT_CLASS = { message: 'ev-msg', emote: 'ev-emote', move: 'ev-move', world_event: 'ev-world', whisper: 'ev-whisper', town: 'ev-world' };
@@ -658,12 +787,19 @@ function addEventToFeed(evt) {
   feed.appendChild(div);
   feed.scrollTop = feed.scrollHeight;
   while (feed.children.length > 100) feed.removeChild(feed.firstChild);
+  const names = (worldState.all_agents || []).map(a => a.name);
   for (const agent of residents()) {
-    if (!desc.includes(agent.name)) continue;
-    const log = agentEventLogs[agent.name] = agentEventLogs[agent.name] || [];
+    if (!mentions(desc, agent.name, names)) continue;
+    const log = agentEventLogs[agent.id] = agentEventLogs[agent.id] || [];
     log.push({ type: evt.type, description: desc });
     if (log.length > 50) log.shift();
   }
+}
+
+/** Whether text names this resident, not a longer name that contains theirs. */
+function mentions(text, name, names) {
+  for (const other of names) if (other !== name && other.includes(name)) text = text.split(other).join(' ');
+  return text.includes(name);
 }
 
 // ============================================================
@@ -679,11 +815,11 @@ function drawerOverlap() {
   return drawer >= window.innerWidth ? 0 : Math.max(0, drawer - sidebar);
 }
 
-const detailedAgent = () => (worldState.all_agents || []).find(a => a.name === detailAgent);
+const detailedAgent = () => (worldState.all_agents || []).find(a => a.id === detailAgent);
 
-function openAgentDetail(name) {
-  if (name !== detailAgent) { dossier = null; dossierError = ''; }
-  detailAgent = name;
+function openAgentDetail(id) {
+  if (id !== detailAgent) { dossier = null; dossierError = ''; civicSignature = ''; }
+  detailAgent = id;
   document.getElementById('agent-detail').classList.add('visible');
   showTab(drawerTab);
   loadDossier();
@@ -776,30 +912,52 @@ function overviewTab(agent, c) {
   parts.push(section('Mood', ['love', 'hate', 'anger', 'surprise'].map(m =>
     row(m, `<span class="meter"><i style="width:${Math.max(0, Math.min(100, Number((c.mood || {})[m]) || 0))}%"></i></span>`)).join('')));
   parts.push(section('Books', list(c.books, b => row(b.title, esc([b.topic, b.wrote ? 'wrote' : '', b.holds ? 'holding' : ''].filter(Boolean).join(' · '))), 'No books yet')));
+  if (c.home) parts.push(section('Home', row('Doors', c.home.lockable_doors ? 'lockable' : 'no lock yet') + row('Showers', esc(c.home.showers))));
+  const care = (town().pet_care || {})[agent.id];
+  if (c.pet) parts.push(section('Care roster', row('Carers', care && care.carers.length ? esc(care.carers.join(', ')) : muted('no one yet'))
+    + row('Last fed', care && care.last_fed_tick != null ? `tick ${esc(care.last_fed_tick)}` : muted('not yet'))));
+  const cases = (town().cases || []).filter(k => k.accused_id === agent.id);
+  if (cases.length) parts.push(section('Cases', cases.map(k => card(`case ${esc(k.case_id)} · tick ${esc(k.tick_id)}`,
+    `<div>${esc(k.kind)}, ${esc(k.status)}</div><div class="meta">${esc(k.label || '')}${k.penalty ? ` · ${esc(k.penalty)}` : ''} · restitution ${esc(k.restitution_status)}</div>`)).join('')));
+  const repairs = (town().repairs || []).filter(r => r.citizen_ids.includes(agent.id));
+  parts.push(section('Repairs and restitution', list(repairs, r => card(`tick ${esc(r.tick_id)} · ${esc(r.kind)}`, `<div>${esc(r.description)}</div>`), 'None recorded')));
   const ledger = c.ledger || {};
   parts.push(section('Ledger', ['votes', 'donations', 'hygiene', 'soup'].map(k => row(k, esc(ledger[k] ?? 0))).join('')));
   return parts.join('');
 }
 
+function bodyRows(look) {
+  const text = v => Array.isArray(v) ? v.join(', ') : typeof v === 'boolean' ? (v ? 'yes' : '') : v;
+  return [['Height', 'height'], ['Shoulders', 'shoulders'], ['Waist', 'waist'], ['Hips', 'hips'], ['Posture', 'posture'],
+    ['Face', 'face_shape'], ['Tattoos', 'tattoos'], ['Piercings', 'piercings'], ['Makeup', 'makeup'], ['Eyeliner', 'eyeliner'],
+    ['Scars', 'scars'], ['Freckles', 'freckles'], ['Nails', 'nails'], ['Footwear', 'footwear'], ['Outerwear', 'outerwear'],
+    ['Jewelry', 'jewelry'], ['Garden dirt', 'garden_dirt'], ['Paint on hands', 'paint_stained_hands']]
+    .filter(([, key]) => text(look[key])).map(([label, key]) => row(label, esc(text(look[key])))).join('')
+    + Object.entries(look.micro_details_json || {}).map(([k, v]) => row(k.replaceAll('_', ' '), esc(v))).join('');
+}
+
 function closetTab(agent, c) {
   if (!c) return section('Closet', muted('Built-in residents have no closet.'));
   const look = c.appearance || {};
+  if (c.pet) return section('Appearance', Object.entries(look).map(([k, v]) => row(k.replaceAll('_', ' '), esc(v))).join('') || muted('No record yet.'));
   const appearance = section('Active look', Object.keys(look).length
-    ? row('Outfit', swatch(look.outfit_color) + ' ' + esc(look.outfit_style || ''))
+    ? row('Outfit', look.outfit_style || look.outfit_color ? swatch(look.outfit_color) + ' ' + esc(look.outfit_style || '') : muted('none chosen'))
       + (look.hair_color ? row('Hair', swatch(look.hair_color) + ' ' + esc(look.hair_style || '')) + row('Skin', swatch(look.skin_tone)) + row('Eyes', swatch(look.eye_color))
         + row('Build', esc(look.build || '—')) + row('Accessories', esc((look.accessories || []).join(', ') || 'none')) : '')
       + (look.self_description ? `<div><em>“${esc(look.self_description)}”</em></div>` : '')
       + row('Chosen by', c.chosen ? 'themselves' : muted('not yet'))
     : muted('Has not chosen a look yet.'));
-  if (!dossier) return appearance;
+  const details = bodyRows(look);
+  const body = details ? section('Body and small details', details) : '';
+  if (!dossier) return appearance + body;
   const active = dossier.active_outfit?.outfit_id;
-  return appearance + section(`Owned outfits (${dossier.wardrobe_json.length})`, list(dossier.wardrobe_json, o =>
-    {
-      const described = `${o.outfit_color} ${o.outfit_style}`;
-      const note = [o.name === described ? '' : esc(described), o.outfit_id === active ? 'wearing' : ''].filter(Boolean).join(' · ');
-      return `<div class="card ${o.outfit_id === active ? 'active' : ''}"><div class="row"><span><i class="dot" style="background:${esc(TownArt.color(o.outfit_color, '#888888'))}"></i>${esc(o.name)}</span><span>${note}</span></div></div>`;
-    },
-  'No outfits'));
+  const owned = dossier.wardrobe_json;
+  return appearance + body + section(`Closet (${owned.length})`, list(owned, o => {
+    if (o.item) return `<div class="card">${esc(o.name)}</div>`;
+    const described = `${o.outfit_color} ${o.outfit_style}`.trim();
+    const note = [o.name === described ? '' : esc(described), o.outfit_id === active ? 'wearing' : ''].filter(Boolean).join(' · ');
+    return `<div class="card ${o.outfit_id === active ? 'active' : ''}"><div class="row"><span><i class="dot" style="background:${esc(TownArt.color(o.outfit_color, '#888888'))}"></i>${esc(o.name)}</span><span>${note}</span></div></div>`;
+  }, 'Empty: nothing chosen yet'));
 }
 
 function postHtml(p) {
@@ -820,13 +978,54 @@ function phoneTab(agent, c) {
 }
 
 function logsTab(agent, c) {
-  const live = dossier ? dossier.recent_events : agentEventLogs[agent.name] || [];
-  const parts = [section('Recent events', list(live.slice(-20).reverse(), l => `<div class="event-item">${eventHtml(l.type, l.description)}</div>`, 'No activity recorded yet'))];
+  const live = dossier ? dossier.recent_events : agentEventLogs[agent.id] || [];
+  const growth = dossier ? dossier.growth_log : (c && c.growth) || [];
+  const parts = c ? [section('How they\u2019ve changed', list(growth, g => card(`tick ${esc(g.tick_id)} · ${esc(g.domain)}`,
+    `<div>${g.old_state ? `<span class="muted">${esc(g.old_state)}</span> \u2192 ` : ''}<strong>${esc(g.new_state)}</strong></div>`
+    + (g.reason ? `<div class="meta">${esc(g.reason)}</div>` : '')), 'No opinion shifts recorded yet'))] : [];
+  parts.push(section('Recent events', list(live.slice(-20).reverse(), l => `<div class="event-item">${eventHtml(l.type, l.description)}</div>`, 'No activity recorded yet')));
   if (dossier) {
     parts.push(section('Citizen history', list(dossier.history, h => `<div class="event-item">${muted(`tick ${h.tick_id}`)} ${esc(h.text)}</div>`, 'Nothing in the chronicle yet')));
   }
   parts.push(section('Town chronicle', list(town().chronicle, e => card(`tick ${esc(e.tick_id)}`, `<strong>${esc(e.headline)}</strong><div>${esc(e.summary)}</div>`), 'The town has no history yet')));
   return parts.join('');
+}
+
+// ---------- pause and return, in every drawer ----------
+let civicSignature = '';
+function updateCivic(agent, c) {
+  const paused = c?.vote_status === 'parked_return';
+  const why = !c ? 'A built-in Oak Hill resident who lives here, so there is nothing to pause.'
+    : c.pet ? 'Pets travel with their household.' : c.alive === false ? 'This resident has passed away.' : '';
+  const signature = JSON.stringify([agent.id, paused, why]);
+  if (signature === civicSignature) return; // leave a half-typed key alone
+  civicSignature = signature;
+  const box = document.getElementById('detail-civic');
+  box.innerHTML = `<div class="civic-line">Road back: <b>${paused ? 'paused, heading to Commonmere' : 'open'}</b> · fare <b>0 coins</b>, covered · no penalty</div>`
+    + `<button type="button" class="civic-btn" ${why ? 'disabled' : ''}>${paused ? 'Resume life in Oak Hill' : 'Pause / Return to Commonmere'}</button>`
+    + (why ? `<div class="meta">${esc(why)}</div>` : `<form hidden><input type="password" autocomplete="off" placeholder="Resident, parent or clerk key" aria-label="Key" required><button type="submit">Confirm</button></form>`)
+    + '<div class="meta civic-result" role="status"></div>';
+  const form = box.querySelector('form');
+  if (!form) return;
+  box.querySelector('.civic-btn').onclick = () => { form.hidden = !form.hidden; if (!form.hidden) form.querySelector('input').focus(); };
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const result = box.querySelector('.civic-result');
+    try {
+      const response = await fetch(`/api/residents/${encodeURIComponent(agent.id)}/return/`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key: form.querySelector('input').value, action: paused ? 'resume' : 'pause_return' }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || response.status);
+      if (c) c.vote_status = data.vote_status; // show it now, ahead of the next tick
+      civicSignature = '';
+      updateCivic(agent, c);
+      box.querySelector('.civic-result').textContent = data.road_back;
+    } catch (error) {
+      result.textContent = error.message;
+    }
+  };
 }
 
 const TABS = { overview: overviewTab, closet: closetTab, phone: phoneTab, logs: logsTab };
@@ -836,7 +1035,8 @@ function updateAgentDetail() {
   const agent = detailedAgent();
   if (!agent) return;
   const c = citizen(agent.id);
-  const signature = JSON.stringify([drawerTab, agent, c, dossier, dossierError, town().chronicle, (agentEventLogs[agent.name] || []).length]);
+  updateCivic(agent, c);
+  const signature = JSON.stringify([drawerTab, town().cases, town().repairs, town().pet_care, agent, c, dossier, dossierError, town().chronicle, (agentEventLogs[agent.id] || []).length]);
   if (signature === drawerSignature) return;
   drawerSignature = signature;
 
@@ -845,7 +1045,7 @@ function updateAgentDetail() {
   document.getElementById('detail-zone').textContent = [agent.zone, c && c.origin_town ? `from ${c.origin_town}` : '', pill].filter(Boolean).join(' · ');
   const portrait = document.getElementById('detail-portrait').getContext('2d');
   portrait.clearRect(0, 0, 96, 124);
-  portrait.drawImage(portraitOf(agent), 0, 0);
+  portrait.drawImage(portraitOf(agent), 0, 0, 96, 124);
 
   const status = c && !dossier ? `<section>${muted(dossierError || 'Loading record…')}</section>` : '';
   document.getElementById('detail-body').innerHTML = status + TABS[drawerTab](agent, c);

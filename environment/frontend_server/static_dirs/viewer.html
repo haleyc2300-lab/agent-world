@@ -63,6 +63,17 @@
   #info-bar .zoom-controls button:hover { background: #444; }
   #info-bar .zoom-label { font-size: 11px; color: #999; min-width: 36px; text-align: center; }
   #info-bar .status { margin-left: auto; }
+  #birdsong { background: #333; color: #ccc; border: 1px solid #555; border-radius: 3px; height: 24px; padding: 0 8px; cursor: pointer; font-size: 11px; }
+  #birdsong[aria-pressed="true"] { color: #ffd700; border-color: #ffd700; }
+  #detail-civic { flex-shrink: 0; padding: 8px 14px; border-bottom: 1px solid #3a352f; background: #24211e; font-size: 11px; color: #a89f92; }
+  #detail-civic b { color: #eee; font-weight: 600; }
+  #detail-civic .meta { font-size: 10px; color: #8f877c; margin-top: 3px; }
+  #detail-civic form { display: flex; gap: 6px; margin-top: 6px; }
+  #detail-civic form[hidden] { display: none; }
+  #detail-civic input { flex: 1; min-width: 0; background: #171513; color: #eee; border: 1px solid #5a5248; border-radius: 5px; padding: 4px 8px; font: inherit; }
+  #detail-civic button { background: #3a352f; color: #ffe9b8; border: 1px solid #6a5f50; border-radius: 6px; padding: 4px 10px; margin-top: 5px; font: inherit; font-weight: 600; cursor: pointer; }
+  #detail-civic form button { margin-top: 0; }
+  #detail-civic button:disabled { opacity: 0.45; cursor: default; }
   .connected { color: #55efc4; }
   .disconnected { color: #ff6b6b; }
 
@@ -206,6 +217,7 @@
       <span class="zoom-label" id="zoom-label">1.0x</span>
       <button id="zoom-in" title="Zoom in">+</button>
     </div>
+    <button id="birdsong" type="button" aria-pressed="false" title="Soft morning birdsong">Birdsong off</button>
     <span class="hint">Drag or arrow keys to move camera</span>
     <span class="status" id="status"><span class="disconnected">Connecting...</span></span>
   </div>
@@ -239,6 +251,7 @@
     </div>
     <button class="back-btn" title="Close" onclick="closeAgentDetail()">&times;</button>
   </div>
+  <div id="detail-civic"></div>
   <div id="detail-tabs" role="tablist">
     <button role="tab" data-tab="overview">Overview</button>
     <button role="tab" data-tab="closet">Closet</button>

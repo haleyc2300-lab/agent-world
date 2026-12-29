@@ -85,8 +85,10 @@ def register_town_tools(app: FastMCP, engine: WorldEngine, lock: asyncio.Lock):
         name="set_my_appearance",
         description=(
             "Choose your own looks: hair_style, hair_color, skin_tone, eye_color, outfit_style, "
-            "outfit_color, build, accessories and self_description. Only you can do this, "
-            "with your own agent_api_key."
+            "outfit_color, build, accessories and self_description, plus optional body shape, "
+            "tattoos, piercings, makeup, footwear, jewelry, micro_details_json and more. Any "
+            "style for adults; minors stay age-appropriate. Only you can do this, with your "
+            "own agent_api_key."
         ),
     )
     async def set_my_appearance(agent_api_key: str, appearance: town.AppearanceIn,
@@ -130,7 +132,8 @@ def register_town_tools(app: FastMCP, engine: WorldEngine, lock: asyncio.Lock):
         name="propose_or_update_marriage",
         description=(
             "Marriage between two consenting adults, each using their own agent_api_key. "
-            "action: propose (partner_id), accept or decline, then marry (both partners must "
+            "action: date (both must call; any pace) or stop_dating (partner_id); propose "
+            "(partner_id), accept or decline, then marry (both partners must "
             "call it), separate, divorce."
         ),
     )
@@ -147,7 +150,7 @@ def register_town_tools(app: FastMCP, engine: WorldEngine, lock: asyncio.Lock):
     @app.tool(
         name="create_child",
         description=(
-            "Two married parents have a child. Each calls this with their own agent_api_key, "
+            "Two married parents, or two adults who both opted in to conceiving, have a child. Each calls this with their own agent_api_key, "
             "the other parent's citizen_id and the same child_name; the second call creates the "
             "child, who inherits blended genetics and possibly allergies, starts as an infant "
             "and cannot vote until adult."
@@ -228,7 +231,7 @@ def register_town_tools(app: FastMCP, engine: WorldEngine, lock: asyncio.Lock):
         name="build_or_repair_structure",
         description=(
             f"action: plan (name, kind, zone, materials_cost), build (structure_id; each call "
-            f"is a quarter of the work) or repair (structure_id). Building uses town materials "
+            f"is a quarter of the work), expand (a finished one) or repair (structure_id). Building uses town materials "
             f"and walks you to the site. Kinds: {', '.join(town.STRUCTURE_KINDS)}."
         ),
     )
@@ -383,7 +386,7 @@ def register_town_tools(app: FastMCP, engine: WorldEngine, lock: asyncio.Lock):
     @app.tool(
         name="swap_outfit_from_closet",
         description=(
-            "Change clothes. action: add (outfit_style: shirt, dress, coat, overalls or robe; "
+            "Change clothes. action: add (outfit_style: any style, or coat_hook / extra_socks; "
             "outfit_color; optional name) puts an outfit in your closet; equip (outfit_id) "
             "wears one you own. Only you can do this, with your own agent_api_key."
         ),

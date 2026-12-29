@@ -18,7 +18,7 @@ def key_of(outfit: dict) -> tuple[str, str]:
 
 
 def find(closet: list[dict], outfit: dict) -> dict | None:
-    return next((o for o in closet if key_of(o) == key_of(outfit)), None)
+    return next((o for o in closet if not o.get("item") and key_of(o) == key_of(outfit)), None)
 
 
 def add(closet: list[dict], style: str, color: str, name: str = "") -> dict:
@@ -28,12 +28,23 @@ def add(closet: list[dict], style: str, color: str, name: str = "") -> dict:
         return owned
     outfit = {
         "outfit_id": max((o.get("outfit_id", 0) for o in closet), default=0) + 1,
-        "name": name or f"{color} {style}",
+        "name": name or f"{color} {style}".strip(),
         "outfit_style": style,
         "outfit_color": color,
     }
     closet.append(outfit)
     return outfit
+
+
+def add_item(closet: list[dict], item: str, name: str = "") -> dict:
+    """A closet fixture that is not an outfit, such as a coat hook or extra socks."""
+    owned = next((o for o in closet if o.get("item") == item), None)
+    if owned:
+        return owned
+    entry = {"outfit_id": max((o.get("outfit_id", 0) for o in closet), default=0) + 1,
+             "item": item, "name": name or item.replace("_", " ")}
+    closet.append(entry)
+    return entry
 
 
 def starting_closet(appearance_json: str) -> list[dict]:

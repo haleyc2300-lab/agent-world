@@ -10,7 +10,8 @@ import threading
 import time
 
 from world.grid import Grid
-from world.agents import AgentRegistry, AgentState
+from world import inner
+from world.agents import _run_db, AgentRegistry, AgentState
 from world.events import EventQueue, WorldEvent
 from world.relationships import RelationshipManager, classify_emote
 from world import analytics
@@ -492,6 +493,11 @@ class WorldEngine:
             return {"error": f"Note too long (max {MAX_NOTE_LENGTH} chars)"}
 
         agent.add_memory(note)
+        try:
+            importance = int(action.get("importance") or 3)
+        except (TypeError, ValueError):
+            importance = 3
+        _run_db(inner.remember, agent.id, note, importance)
         return {"ok": True, "memory_count": len(agent.memory)}
 
     def _handle_whisper(self, agent: AgentState, action: dict) -> dict:

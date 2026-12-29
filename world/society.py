@@ -13,11 +13,17 @@ from django.utils import timezone
 from pydantic import BaseModel, ConfigDict, Field
 
 from world.models import AgentRecord, Ballot, CitizenLife, Ledger, Proposal, SocietyCitizen
-from world.town import MINOR_STAGES, AppearanceIn
+from world import looks
+from world.town import MINOR_STAGES, MINOR_STATUS, PET_STATUS, AppearanceIn, load
 
 ELIGIBLE = "eligible"
 CHOICES = ("yes", "no", "abstain")
 MAX_REASON = 280
+ARRIVAL_NOTES = {
+    "voter_registration": "Arrival sets voter_registration='not_registered' until you register yourself.",
+    "ambient_bonds": "Being near others creates gentle ambient bonds (+1 every few ticks).",
+    "care_labels": "Genetics and allergies are care labels only; they never score or rank anyone.",
+}
 
 
 class _Strict(BaseModel):
@@ -56,6 +62,33 @@ class CitizenIn(_Strict):
         None, description="The looks this citizen picked for themselves. Leave out if they "
                           "have not chosen; they can call set_my_appearance after arriving.")
     age_years: int | None = Field(None, ge=0, le=120)
+    opt_in: str = Field("", max_length=50, description="The citizen's own name, only if they "
+                        "explicitly agreed to vote here. Otherwise they arrive parked.")
+    health: int | None = Field(None, ge=0, le=100, description="Real ledger value, if known")
+    fatigue: int | None = Field(None, ge=0, le=100)
+    personal_funds: int | None = Field(None, ge=0, le=1_000_000_000)
+    fitness_weight: float | None = Field(None, ge=1, le=500)
+    guardians: list[str] = Field(default_factory=list, max_length=2,
+                                 description="For a minor: names of their parents or guardians")
+    pet_appearance: dict[str, str] | None = Field(None, description="For a pet: species, coat, ...")
+
+
+# What a citizen said about voting here, when it was not yes.
+PARKED_BY_CHOICE = {s: f"parked_{s}" for s in ("dissent", "abstain", "undecided")}
+
+
+def consented_status(c: CitizenIn) -> str:
+    """'eligible' only for someone who opted in by name. Undecided is still a citizen."""
+    status = c.vote_status.strip()
+    if status == PET_STATUS:
+        return status
+    if status == MINOR_STATUS or (c.age_years is not None and c.age_years < 18):
+        return MINOR_STATUS
+    if status.lower() in PARKED_BY_CHOICE:
+        return PARKED_BY_CHOICE[status.lower()]
+    if status == ELIGIBLE and c.opt_in.strip().lower() != c.name.lower():
+        return "parked_unconsented"
+    return status
 
 
 def build_records(citizens: list[CitizenIn], grid, existing: dict[str, str],
@@ -105,20 +138,57 @@ def build_records(citizens: list[CitizenIn], grid, existing: dict[str, str],
             if extra:
                 details[target_id] = extra
 
+        status = consented_status(c)
+        if c.appearance and status == MINOR_STATUS:
+            looks.check_minor_look(c.appearance.model_dump())
+        if c.guardians and status != MINOR_STATUS:
+            raise ValueError(f"{c.name}: only a minor has guardians")
+        guardians = []
+        for guardian in c.guardians:
+            guardian_id = ids.get(guardian.lower())
+            if not guardian_id or guardian_id == new_ids[c.name.lower()]:
+                raise ValueError(f"{c.name}: unknown guardian '{guardian}'")
+            sibling = next((o for o in citizens if new_ids[o.name.lower()] == guardian_id), None)
+            if sibling and consented_status(sibling) in (MINOR_STATUS, PET_STATUS):
+                raise ValueError(f"{c.name}: a guardian must be an adult")
+            guardians.append(guardian_id)
+
         x, y = grid.get_random_position_in_sector(sector)
+        life = c.model_dump(include={"health", "fatigue", "personal_funds", "fitness_weight"},
+                            exclude_none=True)
+        life["vote_opt_in"] = status == ELIGIBLE and c.opt_in.strip().lower() == c.name.lower()
         records.append({
+            "life": life,
+            "guardians": guardians,
+            "pet_appearance": c.pet_appearance,
             "agent": {
                 "id": new_ids[c.name.lower()], "name": names[c.name.lower()], "api_key": secrets.token_urlsafe(24),
                 "x": x, "y": y, "zone": sector, "sprite_index": c.sprite_index,
                 "status": "offline", "memory": list(c.memories),
                 "relationships": scores, "relationship_details": details,
             },
-            "citizen": c.model_dump(include={"origin_town", "vote_status", "personality"}),
+            "citizen": {**c.model_dump(include={"origin_town", "personality"}),
+                        "vote_status": status},
             "ledgers": c.ledgers.model_dump(),
             "appearance": c.appearance.model_dump() if c.appearance else None,
             "age_years": c.age_years,
         })
     return records
+
+
+def check_guardians(records: list[dict]):
+    """Guardians who already live here must be living adults. Run before saving."""
+    close_old_connections()
+    new = {r["agent"]["id"] for r in records}
+    for r in records:
+        for guardian in r["guardians"]:
+            if guardian in new:
+                continue
+            life = CitizenLife.objects.filter(citizen_id=guardian).first()
+            citizen = SocietyCitizen.objects.filter(pk=guardian).first()
+            if not citizen or citizen.vote_status in (MINOR_STATUS, PET_STATUS) or (
+                    life and (not life.alive or life.age_stage in MINOR_STAGES)):
+                raise ValueError("A guardian must be a living adult citizen")
 
 
 def save_citizens(records: list[dict]):
@@ -171,8 +241,11 @@ def roster() -> dict:
             "personality": c.personality,
             "home_zone": c.zone,
             "ledgers": {k: getattr(c.ledger, k) for k in ("votes", "donations", "hygiene", "soup")},
+            "appearance_json": load(c.life.appearance_json, {}) if hasattr(c, "life") else {},
+            "appearance_chosen_by_self":
+                bool(c.life.appearance_chosen_by_self) if hasattr(c, "life") else False,
         }
-        for c in SocietyCitizen.objects.select_related("ledger")
+        for c in SocietyCitizen.objects.select_related("ledger", "life")
     }
     voters = list(SocietyCitizen.objects.select_related("agent").order_by("agent__name", "pk"))
     proposals = []
@@ -183,17 +256,19 @@ def roster() -> dict:
             item["tally"] = {"yes": p.yes, "no": p.no, "abstain": p.abstain}
             item["passed"] = p.yes > p.no
         proposals.append(item)
-    return {"citizens": citizens, "proposals": proposals}
+    return {"citizens": citizens, "proposals": proposals, "metadata": ARRIVAL_NOTES}
 
 
 def _eligible_citizen(agent_id: str) -> SocietyCitizen:
     citizen = SocietyCitizen.objects.filter(agent_id=agent_id).first()
     if not citizen:
         raise ValueError("Only society citizens with a voter record can do this")
+    life = CitizenLife.objects.filter(citizen=citizen).first()
+    if citizen.vote_status == MINOR_STATUS or (life and life.age_stage in MINOR_STAGES):
+        raise ValueError(f"{MINOR_STATUS}: only living adults can vote or propose")
     if citizen.vote_status != ELIGIBLE:
         raise ValueError(f"Your vote_status is '{citizen.vote_status}', not '{ELIGIBLE}'")
-    life = CitizenLife.objects.filter(citizen=citizen).first()
-    if life and (not life.alive or life.age_stage in MINOR_STAGES):
+    if life and not life.alive:
         raise ValueError("Only living adults can vote or propose")
     return citizen
 

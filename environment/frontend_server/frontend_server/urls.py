@@ -3,7 +3,8 @@ from django.urls import path, re_path
 from django.contrib import admin
 from django.conf import settings
 from django.conf.urls.static import static
-from django.http import HttpResponse
+from django.http import HttpResponse, JsonResponse
+from django.views.decorators.csrf import csrf_exempt
 import os
 
 from translator import views as translator_views
@@ -78,6 +79,55 @@ def api_resident_dossier(request, citizen_id):
         return JsonResponse({"error": str(e)}, status=404)
 
 
+@csrf_exempt
+def api_resident_return(request, citizen_id):
+    """
+    The drawer's Pause / Return to Commonmere button. It needs the resident's own
+    key, a parent's key, or the clerk token: viewing is public, moving someone is not.
+    """
+    import hmac
+    import json
+    from world import commons, town
+    from world.engine import WorldEngine
+    from world.models import CitizenLife, ClerkAuditLog
+    if request.method != "POST":
+        return JsonResponse({"error": "POST only"}, status=405)
+    try:
+        body = json.loads(request.body or "{}")
+        key, action = str(body.get("key", "")).strip(), body.get("action", "pause_return")
+    except (ValueError, AttributeError):
+        return JsonResponse({"error": "Send JSON"}, status=400)
+    if action not in ("pause_return", "resume"):
+        return JsonResponse({"error": "action must be pause_return or resume"}, status=400)
+
+    engine = WorldEngine.get_instance()
+    caller = engine.agents.get_by_api_key(key) if key else None
+    life = CitizenLife.objects.filter(citizen_id=citizen_id).first()
+    family = caller and (caller.id == citizen_id or (
+        life and life.age_stage in town.MINOR_STAGES
+        and caller.id in town.load(life.parent_ids_json, [])))
+    secret = os.environ.get("CLERK_TOKEN", "").strip().strip("\"'").strip()
+    clerk = bool(secret) and hmac.compare_digest(key.encode(), secret.encode())
+
+    def audit(outcome):
+        ClerkAuditLog.objects.create(
+            action=f"residents.{action}", tick_id=town.current_tick(),
+            caller_label=(f"resident: {caller.name}" if caller else
+                          "clerk" if clerk else "unknown")[:120], outcome=outcome)
+
+    if not family and not clerk:
+        audit("rejected")
+        return JsonResponse({"error": "That key cannot do this for this resident"}, status=403)
+    try:
+        result = commons.civic_status(citizen_id, action)
+    except ValueError as e:
+        return JsonResponse({"error": str(e)}, status=400)
+    if not family:
+        audit("success")
+    engine.town_view = town.public_state()
+    return JsonResponse(result)
+
+
 def api_health(request):
     """Health check endpoint."""
     import json
@@ -93,6 +143,7 @@ urlpatterns = [
     path('about/', about_page, name='about'),
     path('api/world_state/', api_world_state, name='world_state'),
     path('api/residents/<str:citizen_id>/dossier/', api_resident_dossier, name='resident_dossier'),
+    path('api/residents/<str:citizen_id>/return/', api_resident_return, name='resident_return'),
     path('api/health/', api_health, name='health'),
     path('mcp', mcp_proxy, name='mcp_proxy'),
 

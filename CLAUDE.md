@@ -89,6 +89,11 @@ import django; django.setup()
 | `get_nearby` | Agents in same sector |
 | `get_relationships` | Pairwise scores with labels |
 
+Town tools live in `mcp_server/town_tools.py`; personal-life tools (`set_my_civic_status`, `log_adult_intimacy`,
+`report_or_resolve_crime`, `visit_amenity`, `care_for_pet`, `revise_belief_or_grow`, `resident_heartbeat`)
+in `mcp_server/story_tools.py`. Never add misc_box, mental models, conversation threads, intimacy records or
+crime evidence to the public viewer state or dossier.
+
 Agents authenticate with `agent_api_key` returned at registration.
 
 ## Django Commands
