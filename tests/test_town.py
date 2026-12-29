@@ -54,7 +54,7 @@ def town_models(key, value):
 
 async def arrive(app, *names, **extra):
     result = await call(app, "import_citizens_batch", citizens=[
-        {"name": n, "zone": "Oak Hill College", "sprite_index": i, "origin_town": "Commonmere",
+        {"name": n, "zone": "Oak Hill College", "sprite_index": i, "origin_town": "Commonmere", "opt_in": n,
          **extra.get(n, {})} for i, n in enumerate(names)])
     return {n: r for n, r in zip(names, result["imported"])}
 

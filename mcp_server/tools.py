@@ -11,10 +11,12 @@ from mcp.server.fastmcp import Context, FastMCP
 from world.engine import WorldEngine, INSTRUCTIONS, MAX_AGENTS
 from world.agents import AgentState
 from world.npcs import NPC_PERSONALITIES
+from world.events import WorldEvent
 from world.safe_json import safe_dumps
 from mcp_server import clerk
+from mcp_server.story_tools import register_story_tools
 from mcp_server.town_tools import register_town_tools
-from world import analytics, backup, society, town, town_tick
+from world import analytics, backup, inner, society, town, town_tick
 
 
 def register_tools(app: FastMCP):
@@ -53,6 +55,9 @@ def register_tools(app: FastMCP):
             })
         engine.agents.mark_active(agent.id)
         timeout = min(max(1, timeout), 30)
+        wakeup = await sync_to_async(inner.take_due_wakeup)(agent.id)
+        if wakeup:
+            engine.events.push(agent.id, WorldEvent(type="wakeup", data=wakeup))
         event = await engine.events.wait(agent.id, timeout=timeout)
         result = {
             "result": event.to_dict(),
@@ -70,14 +75,15 @@ def register_tools(app: FastMCP):
             "from wait_for_event if you want to respond. You don't have to act on every "
             "event. Actions: speak (say something to nearby agents -- include 'message'), "
             "move (go to a zone by name -- include 'zone', or coordinates -- include 'x' and 'y'), "
-            "remember (store a personal note for later -- include 'note'), "
+            "remember (store a personal note for later -- include 'note' and optionally 'importance' 1-10), "
             "emote (show a brief visible reaction like 'waves' or 'laughs' -- include 'emote'), "
             "whisper (send a private message to a nearby agent -- include 'message' and 'target')."
         ),
     )
     async def act(agent_api_key: str, action_type: str, message: str = "",
                   zone: str = "", x: int = None, y: int = None,
-                  note: str = "", emote: str = "", target: str = "") -> str:
+                  note: str = "", emote: str = "", target: str = "",
+                  importance: int = 3) -> str:
         agent = engine.agents.get_by_api_key(agent_api_key)
         if not agent:
             return safe_dumps({"error": "Unknown API key", "instructions": INSTRUCTIONS})
@@ -89,6 +95,7 @@ def register_tools(app: FastMCP):
             "note": note,
             "emote": emote,
             "target": target,
+            "importance": importance,
         }
         if x is not None:
             action["x"] = x
@@ -106,12 +113,13 @@ def register_tools(app: FastMCP):
             "Returns enough context to make a meaningful decision."
         ),
     )
-    async def get_world_context(agent_api_key: str) -> str:
+    async def get_world_context(agent_api_key: str, topic: str = "") -> str:
         agent = engine.agents.get_by_api_key(agent_api_key)
         if not agent:
             return safe_dumps({"error": "Unknown API key", "instructions": INSTRUCTIONS})
         engine.agents.mark_active(agent.id)
         context = engine.get_agent_context(agent.id)
+        context["relevant_memories"] = await sync_to_async(inner.recall)(agent.id, topic)
         return safe_dumps({"result": context, "instructions": INSTRUCTIONS})
 
     @app.tool(
@@ -156,6 +164,7 @@ def register_tools(app: FastMCP):
             other = engine.agents.get_by_id(other_id)
             if other:
                 relationships[other.name] = {
+                    "citizen_id": other_id,
                     "score": score,
                     "label": get_relationship_label(score),
                     **agent.relationship_details.get(other_id, {}),
@@ -165,6 +174,7 @@ def register_tools(app: FastMCP):
     civic_lock = asyncio.Lock()
     register_society_tools(app, engine, civic_lock)
     register_town_tools(app, engine, civic_lock)
+    register_story_tools(app, engine, civic_lock)
 
 
 def register_society_tools(app: FastMCP, engine: WorldEngine, civic_lock: asyncio.Lock):
@@ -199,13 +209,17 @@ def register_society_tools(app: FastMCP, engine: WorldEngine, civic_lock: asynci
             }
             for a in list(engine.agents.agents.values())
         ]
-        return reply({"residents": residents, "proposals": civic["proposals"]})
+        return reply({"residents": residents, "proposals": civic["proposals"],
+                      "metadata": civic["metadata"]})
 
     @app.tool(
         name="import_citizens_batch",
         description=(
             "Seed new citizens in one call: name, zone, sprite_index, memories, ledgers and "
-            "relationship links, and the appearance each citizen picked for themselves. All or "
+            "relationship links, real health, fatigue, personal_funds and fitness_weight, and "
+            "the appearance each citizen picked for themselves. Nobody can vote unless opt_in "
+            "is their own name; 'dissent', 'abstain' or 'undecided' as vote_status parks them. "
+            "All or "
             "nothing. Existing residents are never changed; a taken name is rejected, except that "
             "a newcomer sharing a built-in resident's name is stored as 'Name (origin_town)'. "
             "Returns each new citizen's citizen_id and agent_api_key, and whether they still "
@@ -222,6 +236,7 @@ def register_society_tools(app: FastMCP, engine: WorldEngine, civic_lock: asynci
                     reserved={p["name"].lower() for p in NPC_PERSONALITIES},
                     capacity=MAX_AGENTS - len(residents),
                 )
+                await sync_to_async(society.check_guardians)(records)
             except ValueError as e:
                 return safe_dumps({"error": str(e)})
             await sync_to_async(society.save_citizens)(records)
@@ -232,7 +247,9 @@ def register_society_tools(app: FastMCP, engine: WorldEngine, civic_lock: asynci
         return reply({"imported": [
             {"name": r["agent"]["name"], "citizen_id": r["agent"]["id"],
              "agent_api_key": r["agent"]["api_key"],
-             "needs_appearance": r["appearance"] is None}
+             "needs_appearance": r["appearance"] is None and not r["pet_appearance"],
+             "vote_status": r["citizen"]["vote_status"],
+             "voter_registration": "not_registered"}
             for r in records
         ]})
 
@@ -295,6 +312,10 @@ def register_society_tools(app: FastMCP, engine: WorldEngine, civic_lock: asynci
                     "tally", f"Proposal #{r['id']} {outcome}: {r['title']} "
                              f"({r['tally']['yes']} yes, {r['tally']['no']} no)")
             season = await sync_to_async(town_tick.run_tick)()
+            for a, b, delta in season.pop("strains"):
+                engine.relationships.update_score(engine.agents.agents, a, b, delta)
+                for agent_id in (a, b):
+                    await sync_to_async(engine.agents.save_agent)(agent_id)
             for a, b in season.pop("boosts"):
                 engine.relationships.update_score(engine.agents.agents, a, b, 2)
                 for agent_id in (a, b):

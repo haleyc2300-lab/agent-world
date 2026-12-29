@@ -32,6 +32,10 @@ class TownResources(models.Model):
     weather = _text(10, default="clear")
     temperature_c = models.IntegerField(default=15)
     holiday_name = _text()
+    # Town upkeep, 0-100. Nullable so SQLite adds the columns in place.
+    hygiene = models.IntegerField(null=True, blank=True, default=60)
+    fire_safety = models.IntegerField(null=True, blank=True, default=60)
+    utilities = models.IntegerField(null=True, blank=True, default=60)
 
     class Meta:
         app_label = "world"
@@ -72,6 +76,13 @@ class CitizenLife(models.Model):
     pending_exercise = models.IntegerField(default=0)
     # The closet (see world/wardrobe.py). Nullable so SQLite adds it in place.
     wardrobe_json = models.TextField(null=True, blank=True)
+    # Private to the citizen: never put these in the roster, dossier or viewer.
+    misc_box_json = models.TextField(null=True, blank=True)
+    beliefs_json = models.TextField(null=True, blank=True)
+    mental_models_json = models.TextField(null=True, blank=True)
+    voice_profile_json = models.TextField(null=True, blank=True)
+    # False: arrived without opting in to vote. Null: born here, or from before opt-in.
+    vote_opt_in = models.BooleanField(null=True, blank=True)
 
     class Meta:
         app_label = "world"
@@ -106,6 +117,8 @@ class Household(models.Model):
     rent_per_tick = models.IntegerField(default=0)
     member_ids_json = _list()
     pet_ids_json = _list()
+    lockable_doors = models.BooleanField(null=True, blank=True, default=True)
+    showers = models.IntegerField(null=True, blank=True, default=1)
 
     class Meta:
         app_label = "world"
@@ -281,3 +294,125 @@ class VoterRegistration(models.Model):
     class Meta:
         app_label = "world"
         db_table = "voter_registrations"
+
+
+class RestitutionEntry(models.Model):
+    """Completed repairs and restitution, kept as visibly as recorded harm."""
+    entry_id = models.AutoField(primary_key=True)
+    tick_id = models.IntegerField(default=0)
+    kind = models.CharField(max_length=12)  # repair or restitution
+    citizen_ids_json = _list()
+    structure_id = models.IntegerField(null=True, blank=True)
+    case_id = models.IntegerField(null=True, blank=True)
+    description = _text(300)
+    amount = models.IntegerField(default=0)
+
+    class Meta:
+        app_label = "world"
+        db_table = "restitution_and_repair_log"
+
+
+class IntimacyEntry(models.Model):
+    """Private, non-explicit record between two consenting adults."""
+    entry_id = models.AutoField(primary_key=True)
+    tick_id = models.IntegerField(default=0)
+    initiator_id = _text(255)
+    partner_id = _text(255)
+    status = _text(10, default="pending")  # pending, logged, declined
+    climax_reached = models.BooleanField(default=False)
+    conception_opt_in_ids_json = _list()
+    conceived = models.BooleanField(default=False)
+    effects_json = _dict()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        app_label = "world"
+        db_table = "intimacy_log"
+
+
+class CrimeCase(models.Model):
+    case_id = models.AutoField(primary_key=True)
+    tick_id = models.IntegerField(default=0)
+    kind = _text(12)
+    accused_id = _text(255)
+    reporter_id = _text(255)
+    evidence_notes = models.TextField(default="", blank=True)
+    investigator_id = _text(255)
+    status = _text(14, default="reported")
+    penalty = models.IntegerField(default=0)
+    restitution_status = _text(10, default="none")
+
+    class Meta:
+        app_label = "world"
+        db_table = "crime_cases"
+
+
+class CitizenMemory(models.Model):
+    memory_id = models.AutoField(primary_key=True)
+    citizen_id = models.CharField(max_length=255, db_index=True)
+    tick_id = models.IntegerField(default=0)
+    text = models.TextField()
+    importance = models.IntegerField(default=3)
+    kind = _text(12, default="memory")  # memory or reflection
+    reflected = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        app_label = "world"
+        db_table = "citizen_memories"
+
+
+class GrowthEntry(models.Model):
+    entry_id = models.AutoField(primary_key=True)
+    citizen_id = models.CharField(max_length=255, db_index=True)
+    tick_id = models.IntegerField(default=0)
+    domain = _text(10)  # opinion, habit, grudge, value or voice
+    old_state = _text(500)
+    new_state = _text(500)
+    trigger_event = _text(300)
+    reason = _text(300)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        app_label = "world"
+        db_table = "growth_log"
+
+
+class ConversationThread(models.Model):
+    thread_id = models.AutoField(primary_key=True)
+    participant_ids_json = _list()
+    topic = _text(200)
+    subtext = _text(500)
+    unresolved_tension = _text(500)
+    last_turn_tick = models.IntegerField(default=0)
+
+    class Meta:
+        app_label = "world"
+        db_table = "conversation_threads"
+
+
+class Amenity(models.Model):
+    key = models.CharField(max_length=40, primary_key=True)
+    name = _text()
+    zone = _text()
+    x = models.IntegerField(default=0)
+    y = models.IntegerField(default=0)
+    description = _text(300)
+    names_json = _list()  # names remembered on the memorial bench
+
+    class Meta:
+        app_label = "world"
+        db_table = "town_amenities"
+
+
+class PetCare(models.Model):
+    care_id = models.AutoField(primary_key=True)
+    tick_id = models.IntegerField(default=0)
+    pet_id = models.CharField(max_length=255, db_index=True)
+    carer_id = _text(255)
+    action = _text(10)  # sign_up, feed, brush or play
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        app_label = "world"
+        db_table = "pet_care_log"

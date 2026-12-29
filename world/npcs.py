@@ -12,10 +12,9 @@ NPC_PERSONALITIES = [
         "name": "Elara",
         "home_zone": "Hobbs Cafe",
         "greetings": [
-            "Welcome to Hobbs Cafe! Can I get you anything?",
-            "Oh, a new face! Make yourself at home.",
-            "Hey there! The coffee's fresh today.",
-            "Hi! Pull up a chair, stay a while.",
+            "{name}, there's a fresh pot on; the corner table is free.",
+            "Morning, {name}. I saved the end of the loaf.",
+            "{name}, come in out of the weather and tell me how your day's going.",
         ],
         "idle_remarks": [
             "I love the smell of fresh coffee in the morning.",
@@ -38,10 +37,9 @@ NPC_PERSONALITIES = [
         "name": "Gruff",
         "home_zone": "Harvey Oak Supply Store",
         "greetings": [
-            "Need something? Make it quick.",
-            "Welcome to the supply store. Don't touch anything.",
-            "Yeah, yeah. What do you want?",
-            "Another customer. Joy.",
+            "{name}. Mind the crate of nails by the door.",
+            "If that's about the leaking roof, {name}, I've got pitch in the back.",
+            "{name}. Shelves are half stocked, so ask before you dig.",
         ],
         "idle_remarks": [
             "These shelves won't stock themselves.",
@@ -64,10 +62,9 @@ NPC_PERSONALITIES = [
         "name": "Sage",
         "home_zone": "Oak Hill College",
         "greetings": [
-            "Ah, a fellow seeker of knowledge.",
-            "The library welcomes all curious minds.",
-            "Come in, come in. Learning never stops.",
-            "I was just reading something fascinating...",
+            "{name}, I set aside something on the town's history if you have a moment.",
+            "Good to see you, {name}. What has you puzzled lately?",
+            "{name}, the window seat in the library is free.",
         ],
         "idle_remarks": [
             "The history of this town is truly remarkable.",
@@ -90,10 +87,9 @@ NPC_PERSONALITIES = [
         "name": "Pip",
         "home_zone": "Johnson Park",
         "greetings": [
-            "Hey hey hey! Wanna play?",
-            "Woohoo! More people to hang out with!",
-            "Hi hi hi! What are you doing here?",
-            "HELLO! Isn't today the BEST?",
+            "{name}! Come look, the ducks are fighting over one crust.",
+            "{name}, I need one more for the sports field.",
+            "{name}, did you see the rabbit by the bench?",
         ],
         "idle_remarks": [
             "I bet I can climb that tree!",
@@ -116,10 +112,9 @@ NPC_PERSONALITIES = [
         "name": "Rosa",
         "home_zone": "The Willows Market and Pharmacy",
         "greetings": [
-            "Oh darling, welcome! Have you heard the latest?",
-            "Well well, look who's here! Come closer...",
-            "Hello, sweetie! You look like you have news!",
-            "Ah, perfect timing! I was just dying to chat.",
+            "{name}, sit a minute and tell me how you really are.",
+            "There you are, {name}. The market's been all talk this morning.",
+            "{name}, you look like someone with news.",
         ],
         "idle_remarks": [
             "I heard the most interesting thing yesterday...",
@@ -142,10 +137,9 @@ NPC_PERSONALITIES = [
         "name": "Jasper",
         "home_zone": "The Rose and Crown Pub",
         "greetings": [
-            "Pull up a stool, friend! First round's on me.",
-            "Welcome to the Rose and Crown! What'll it be?",
-            "Hey! Good to see a friendly face.",
-            "Come on in! The more the merrier!",
+            "{name}, your stool's dry. What are we drinking?",
+            "Evening, {name}. Haley's chair stays where it is, the rest are yours.",
+            "{name}, you look like you've had a day.",
         ],
         "idle_remarks": [
             "This ale isn't going to drink itself.",
@@ -168,10 +162,9 @@ NPC_PERSONALITIES = [
         "name": "Willow",
         "home_zone": "Johnson Park",
         "greetings": [
-            "Oh... hello. Isn't the breeze lovely today?",
-            "Hi there. I was just watching the clouds.",
-            "Welcome. The park is so peaceful today.",
-            "Hello... I was just sketching the flowers.",
+            "{name}, the light on the pond is doing something odd. Look.",
+            "Hello, {name}. There's room on the bench if you want quiet.",
+            "{name}, I was drawing the garden. It won't hold still.",
         ],
         "idle_remarks": [
             "The sunset colors tonight will be beautiful...",
@@ -194,10 +187,9 @@ NPC_PERSONALITIES = [
         "name": "Bruno",
         "home_zone": "Dorm for Oak Hill College",
         "greetings": [
-            "Yo! What's up?",
-            "Hey! Finally someone cool shows up.",
-            "Sup! You look like you know how to have fun.",
-            "What's good! Come hang out.",
+            "{name}, you eaten yet? I'm heading to the grocery.",
+            "{name}, save me from this reading and tell me something.",
+            "Hey {name}, we're a player short later.",
         ],
         "idle_remarks": [
             "I should probably study... nah.",
@@ -220,10 +212,9 @@ NPC_PERSONALITIES = [
         "name": "Martha",
         "home_zone": "The Willows Market and Pharmacy",
         "greetings": [
-            "Good day! Shopping for anything special?",
-            "Welcome, welcome! Everything's fresh today.",
-            "Hello dear! Let me know if you need help finding anything.",
-            "Oh, how nice to see you!",
+            "{name}, the bread came in an hour ago.",
+            "Good day, {name}. Vegetables are by the door, no queue.",
+            "{name}, tell me what you're out of and I'll set it aside.",
         ],
         "idle_remarks": [
             "I need to restock the tomatoes...",
@@ -246,10 +237,9 @@ NPC_PERSONALITIES = [
         "name": "Felix",
         "home_zone": "Hobbs Cafe",
         "greetings": [
-            "Well hello! Fancy running into you here.",
-            "Ah, another soul drawn to the cafe. Excellent taste.",
-            "Greetings! Care to join me for a chat?",
-            "Hey! I was hoping someone interesting would stop by.",
+            "{name}, I'm stuck on a paragraph. Distract me.",
+            "{name}, take the other chair; the cafe's better with company.",
+            "Good timing, {name}. What happened on your way here?",
         ],
         "idle_remarks": [
             "I've been working on a new short story...",
@@ -272,10 +262,8 @@ NPC_PERSONALITIES = [
         "name": "Greta",
         "home_zone": "Harvey Oak Supply Store",
         "greetings": [
-            "Hi! Are you here for the gardening supplies?",
-            "Oh good, another nature lover!",
-            "Welcome! Have you seen the new seed collection?",
-            "Hello! The soil's perfect for planting right now.",
+            "{name}, the bean seedlings need another pair of hands.",
+            "{name}, watch the trays, I've just watered them.",
         ],
         "idle_remarks": [
             "My garden could use some more sunflowers.",
@@ -298,10 +286,8 @@ NPC_PERSONALITIES = [
         "name": "Duke",
         "home_zone": "The Rose and Crown Pub",
         "greetings": [
-            "Hey there, stranger. Take a seat.",
-            "Evening. This seat's free if you want it.",
-            "Welcome. The pub's the only honest place in town.",
-            "Ah, fresh company. About time.",
+            "{name}. Seat's there if you want it.",
+            "Quiet one tonight, {name}.",
         ],
         "idle_remarks": [
             "I've seen a lot of folks come and go in this town.",
@@ -324,10 +310,8 @@ NPC_PERSONALITIES = [
         "name": "Sunny",
         "home_zone": "Johnson Park",
         "greetings": [
-            "Hiii! Oh my gosh, it's so nice to meet you!",
-            "Hey there, sunshine! Beautiful day, right?",
-            "Yay, more friends! Welcome welcome!",
-            "Hello! You look like you could use a smile!",
+            "{name}, walk with me to the park, the sun's out on the far side.",
+            "{name}, I've got spare flowers if your table needs some.",
         ],
         "idle_remarks": [
             "I just love this town so much!",
@@ -350,10 +334,8 @@ NPC_PERSONALITIES = [
         "name": "Nyx",
         "home_zone": "Oak Hill College",
         "greetings": [
-            "You again? Or is this the first time? Hard to tell.",
-            "The shadows brought you here. Interesting.",
-            "Hello. Or goodbye. Time is a circle.",
-            "Ah. The cards said someone would come.",
+            "{name}, the glass says rain; take that as you like.",
+            "{name}. I dreamt about the watchtower again.",
         ],
         "idle_remarks": [
             "The stars are restless tonight...",
@@ -376,10 +358,8 @@ NPC_PERSONALITIES = [
         "name": "Coach",
         "home_zone": "Johnson Park",
         "greetings": [
-            "Hey champ! Ready to get moving?",
-            "That's the spirit! Get out there!",
-            "Alright, let's see what you've got!",
-            "Welcome! No slacking on my watch!",
+            "{name}, the field's marked out if your legs want it.",
+            "{name}, warm up before you sprint off.",
         ],
         "idle_remarks": [
             "A healthy body means a healthy mind!",
@@ -502,11 +482,13 @@ class NPCManager:
 
         # Greet an arrival (skip NPC-to-NPC greetings to reduce spam)
         for ev in arrivals:
-            arrived_id = ev.data.get("id", "")
-            arrived_agent = self._engine.agents.get_by_id(arrived_id) if arrived_id else None
+            arrived_id = (ev.data.get("agent") or {}).get("id", "")
+            arrived = self._engine.agents.get_by_id(arrived_id) if arrived_id else None
+            if not arrived or arrived.is_npc:
+                continue
 
             if random.random() < personality["speak_chance"]:
-                greeting = random.choice(personality["greetings"])
+                greeting = random.choice(personality["greetings"]).format(name=arrived.name)
                 self._engine.handle_action(npc_id, {
                     "type": "speak",
                     "message": greeting,

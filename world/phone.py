@@ -8,7 +8,7 @@ import re
 
 from django.db import close_old_connections
 
-from world import town, wardrobe
+from world import commons, looks, society, town, wardrobe
 from world.models import (
     ChronicleEntry, CitizenLife, PhoneMessage, SocialPost, SocietyCitizen, VoterRegistration,
 )
@@ -96,12 +96,13 @@ def _post_view(p: SocialPost, names: dict) -> dict:
 def closet_of(life: CitizenLife, pet: bool = False) -> list[dict]:
     """The stored closet, or the starting one for a resident who has none saved yet."""
     if life.wardrobe_json is None:
-        return [] if pet else wardrobe.starting_closet(life.appearance_json)
+        return town.own_closet(life, pet)
     return town.load(life.wardrobe_json, [])
 
 
 def _active_outfit(life: CitizenLife, closet: list[dict]) -> dict | None:
-    return wardrobe.find(closet, town.load(life.appearance_json, {}))
+    look = town.load(life.appearance_json, {})
+    return wardrobe.find(closet, look) if look.get("outfit_style") else None
 
 
 @town.writes
@@ -110,21 +111,32 @@ def swap_outfit(citizen_id: str, action: str, *, outfit_id: int | None = None,
     citizen, life = town.citizen_by_id(citizen_id)
     town.require_person(citizen, life)
     closet = closet_of(life)
-    if action == "add":
+    minor = life.age_stage in town.MINOR_STAGES
+    item = outfit_style.strip().lower()
+    if action == "add" and item in ("coat_hook", "extra_socks"):
+        label = town._clip(name, 60, "name")
+        if minor:
+            looks.check_minor_text(label)
+        wardrobe.add_item(closet, item, label)
+    elif action == "add":
         style = outfit_style.strip().lower()
-        color = town._clip(outfit_color, 30, "outfit_color").lower()
-        if style not in wardrobe.OUTFIT_STYLES:
-            raise ValueError(f"outfit_style must be one of {wardrobe.OUTFIT_STYLES}")
-        if not color:
-            raise ValueError("outfit_color is required")
+        style = town._clip(style, 80, "outfit_style")
+        color = town._clip(outfit_color, 40, "outfit_color").lower()
+        if not style:
+            raise ValueError("outfit_style is required")
+        if minor:
+            looks.check_minor_outfit(style)
+            looks.check_minor_text(color, name)
         if not wardrobe.find(closet, {"outfit_style": style, "outfit_color": color}) \
                 and len(closet) >= wardrobe.MAX_OUTFITS:
             raise ValueError(f"A closet holds {wardrobe.MAX_OUTFITS} outfits")
         wardrobe.add(closet, style, color, town._clip(name, 60, "name"))
     elif action == "equip":
         outfit = next((o for o in closet if o.get("outfit_id") == outfit_id), None)
-        if not outfit:
+        if not outfit or outfit.get("item"):
             raise ValueError("You do not own an outfit with that outfit_id")
+        if minor:
+            looks.check_minor_outfit(outfit["outfit_style"])
         look = town.load(life.appearance_json, {})
         look.update(outfit_style=outfit["outfit_style"], outfit_color=outfit["outfit_color"])
         life.appearance_json = town.dump(look)
@@ -221,6 +233,11 @@ def dossier(citizen_id: str, engine) -> dict:
     return {
         "citizen_id": citizen_id,
         "name": name,
+        "metadata": society.ARRIVAL_NOTES,
+        "civic": commons.civic_view(citizen),
+        "appearance_json": town.load(life.appearance_json, {}),
+        "appearance_chosen_by_self": bool(life.appearance_chosen_by_self),
+        "growth_log": commons.public_growth(citizen_id),
         "health": life.health,
         "illness": life.illness,
         "fitness_weight": life.fitness_weight,

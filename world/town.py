@@ -14,15 +14,16 @@ import random
 from django.db import close_old_connections, connection, transaction
 from pydantic import BaseModel, ConfigDict, Field
 
-from world import wardrobe
+from world import looks, wardrobe
 from world.models import (
-    Ballot, Book, ChronicleEntry, CitizenLife, Contract, Household, Institution,
-    Marriage, Newcomer, Proposal, ShopItem, SocietyCitizen, Structure, TownEvent,
+    Amenity, Ballot, Book, ChronicleEntry, CitizenLife, Contract, Household, Institution,
+    CrimeCase, GrowthEntry, IntimacyEntry, Marriage, Newcomer, PetCare, Proposal, RestitutionEntry, ShopItem, SocietyCitizen, Structure, TownEvent,
     TownResources, Wildlife,
 )
 
 TICKS_PER_YEAR = 4  # one clerk tick is one season
 PET_STATUS = "ineligible_pet"
+UNOPENED_BOX = {"opened": False, "items": []}
 MINOR_STATUS = "ineligible_minor"
 DEAD_STATUS = "deceased"
 MINOR_STAGES = ("infant", "child", "teen")
@@ -73,22 +74,46 @@ def _clip(value: str, limit: int, label: str) -> str:
 # --- Appearance ---
 
 class AppearanceIn(BaseModel):
-    """A citizen's own choice of looks. Colors are names ('auburn') or '#rrggbb'."""
+    """
+    A citizen's own choice of looks. Colors are names ('auburn') or '#rrggbb'.
+    Adults and elders may write any style; minors stay age-appropriate.
+    """
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
 
-    hair_style: str = Field(min_length=1, max_length=30, description="short, long, bun, curly, braids, ponytail or bald")
+    hair_style: str = Field(min_length=1, max_length=60, description="free text, e.g. long, bun, curly, mohawk, bald")
     hair_color: str = Field(min_length=1, max_length=30)
     skin_tone: str = Field(min_length=1, max_length=30)
     eye_color: str = Field(min_length=1, max_length=30)
-    outfit_style: str = Field(min_length=1, max_length=30, description="shirt, dress, coat, overalls or robe")
-    outfit_color: str = Field(min_length=1, max_length=30)
-    build: str = Field(min_length=1, max_length=30, description="slim, average, athletic, sturdy or heavy")
-    accessories: list[str] = Field(default_factory=list, max_length=6,
-                                   description="glasses, hat, scarf, flower, apron, satchel")
+    outfit_style: str = Field("", max_length=80, description="free text, e.g. goth layers, vintage dress, streetwear; empty for none chosen")
+    outfit_color: str = Field("", max_length=40)
+    build: str = Field(min_length=1, max_length=30, description="free text, e.g. slim, average, athletic, sturdy, heavy")
+    accessories: list[str] = Field(default_factory=list, max_length=10,
+                                   description="glasses, hat, scarf, flower, apron, satchel, ...")
     self_description: str = Field(min_length=1, max_length=280)
+    height: str = Field("", max_length=30, description="short, average, tall, ...")
+    shoulders: str = Field("", max_length=30, description="narrow, average, broad")
+    waist: str = Field("", max_length=30)
+    hips: str = Field("", max_length=30)
+    posture: str = Field("", max_length=40, description="upright, relaxed, slouched, ...")
+    face_shape: str = Field("", max_length=30)
+    tattoos: list[str] = Field(default_factory=list, max_length=10)
+    piercings: list[str] = Field(default_factory=list, max_length=10)
+    makeup: str = Field("", max_length=80)
+    eyeliner: str = Field("", max_length=40)
+    scars: list[str] = Field(default_factory=list, max_length=10)
+    freckles: str = Field("", max_length=40)
+    nails: str = Field("", max_length=40)
+    footwear: str = Field("", max_length=60)
+    outerwear: str = Field("", max_length=60)
+    jewelry: list[str] = Field(default_factory=list, max_length=10)
+    garden_dirt: bool = False
+    paint_stained_hands: bool = False
+    micro_details_json: dict[str, str] = Field(default_factory=dict, max_length=20,
+                                               description="tiny personal touches, e.g. {'left_cuff': 'embroidered moth'}")
 
 
-GENETIC_TRAITS = ("hair_color", "skin_tone", "eye_color", "build")
+# Family traits are inherited neutrally: never scored or ranked.
+GENETIC_TRAITS = ("hair_color", "skin_tone", "eye_color", "build", "face_shape", "freckles")
 DEFAULT_GENES = {
     "hair_color": ["black", "brown", "auburn", "blonde"],
     "skin_tone": ["#f1c9a5", "#d9a06f", "#a86f45", "#7a4a2b"],
@@ -137,6 +162,7 @@ def life_of(citizen: SocietyCitizen, age: int | None = None) -> CitizenLife:
     if age is None:
         age = 8 if citizen.vote_status == MINOR_STATUS else 25
     return CitizenLife.objects.create(
+        misc_box_json=dump(UNOPENED_BOX),
         citizen=citizen, birth_tick=current_tick() - age * TICKS_PER_YEAR,
         age_stage=stage_for(age), mood_json=dump({e: 0 for e in EMOTIONS}))
 
@@ -188,7 +214,8 @@ def enforce_eligibility():
         elif life and life.age_stage in MINOR_STAGES and status == "eligible":
             status = MINOR_STATUS
         elif life and life.age_stage not in MINOR_STAGES and status == MINOR_STATUS:
-            status = "eligible"
+            # Coming of age never opts anyone in who arrived without saying yes.
+            status = "parked_unconsented" if life.vote_opt_in is False else "eligible"
         if status != citizen.vote_status:
             citizen.vote_status = status
             citizen.save(update_fields=["vote_status"])
@@ -249,6 +276,54 @@ SEED_INSTITUTIONS = [
 ]
 
 
+# Fictional, generic substances. fatigue and mood are one use's effect before tolerance.
+SUBSTANCES = {
+    "fermented_brew": {"risk": 0.5, "price": 4, "shop": "Rose and Crown", "fatigue": 5,
+                       "mood": {"stress": -10, "love": 5}},
+    "stimulant_tonic": {"risk": 0.4, "price": 5, "shop": "Willows Clinic", "fatigue": -20,
+                        "mood": {"stress": 5, "surprise": 5}},
+    "sedative_tea": {"risk": 0.2, "price": 3, "shop": "Willows Grocery", "fatigue": 10,
+                     "mood": {"stress": -15, "anger": -10}},
+    "herbal_leaf": {"risk": 0.3, "price": 4, "shop": "Harvey Oak Supply", "fatigue": 4,
+                    "mood": {"stress": -15, "surprise": 5}},
+}
+
+SEED_AMENITIES = [
+    ("porch_chairs", "Porch chairs", "Lin family's house", 92, 74, "Timber porches with chairs and a view down the street"),
+    ("window_seat", "Library window seat", "Oak Hill College", 124, 24, "A low-light seat by the library window"),
+    ("coat_hook", "Coat hook by the door", "Hobbs Cafe", 74, 23, "Hang your coat and stay"),
+    ("garden_door", "Clinic garden door", "The Willows Market and Pharmacy", 94, 46, "A quiet way out to the garden"),
+    ("memorial_bench", "Memorial bench", "Johnson Park", 31, 50, "Names are kept here; no speeches required"),
+    ("hum_kitchen", "Kitchen humming spot", "Hobbs Cafe", 81, 23, "Hum or sing; nobody is scoring"),
+    ("hum_garden", "Garden humming spot", "Johnson Park", 24, 47, "Hum or sing; nobody is scoring"),
+    ("hum_stairwell", "Stairwell humming spot", "Dorm for Oak Hill College", 116, 38, "Hum or sing; nobody is scoring"),
+    ("sports_field", "Sports field", "Johnson Park", 40, 54, "Open grass for a kickabout"),
+    ("haley_chair", "Haley's chair", "The Rose and Crown Pub", 61, 24, "A chair with a Rovers jersey over the back"),
+    ("fast_lane_bench", "Bench by the fast lane", "Harvey Oak Supply Store", 68, 48, "Watch the road go by"),
+    ("miso_sunbeam", "Miso's sunbeam", "Johnson Park", 34, 47, "The warm patch of sun Miso likes"),
+]
+
+
+def seed_extras():
+    """Added by name, so a town that already has stock and institutions gets them too."""
+    shops = {s.name: s.structure_id for s in Structure.objects.all()}
+    extras = [("substance", name, info["risk"], info["price"], 20, info["shop"])
+              for name, info in SUBSTANCES.items()]
+    extras += [("supply", "saucer", 0.0, 1, 10, "Willows Grocery"),
+               ("tool", "Spirit level", 0.0, 6, 5, "Harvey Oak Supply")]
+    for category, name, risk, price, stock, shop in extras:
+        if not ShopItem.objects.filter(name=name).exists():
+            ShopItem.objects.create(
+                category=category, name=name, allergen_tags_json="[]", nutrition_delta=0,
+                addiction_risk=risk, price=price, stock=stock, structure_id=shops.get(shop))
+    for key, name, zone, x, y, description in SEED_AMENITIES:
+        Amenity.objects.get_or_create(key=key, defaults={
+            "name": name, "zone": zone, "x": x, "y": y, "description": description})
+    Institution.objects.get_or_create(name="Soup Critique Charter", defaults={
+        "kind": "faction",
+        "mandate": "Anyone may critique the soup plainly. No vote, ration or standing depends on it."})
+
+
 @writes
 def seed():
     """Add the starting town. Each set is only added while its table is empty."""
@@ -271,20 +346,43 @@ def seed():
     if not Institution.objects.exists():
         for kind, name, mandate in SEED_INSTITUTIONS:
             Institution.objects.create(kind=kind, name=name, mandate=mandate)
+    seed_extras()
+
+
+MISO_LOOKS = {"species": "cat", "coat_color": "ginger", "markings": "white paws",
+              "eye_color": "green", "collar": "red", "self_description": "Likes the sunbeam"}
 
 
 def prepare():
     """Run at startup: the starting town, and a life record and closet for each citizen."""
     seed()
-    for citizen in SocietyCitizen.objects.all():
-        stock_closet(citizen, life_of(citizen))
+    for citizen in SocietyCitizen.objects.select_related("agent"):
+        life = life_of(citizen)
+        stock_closet(citizen, life)
+        changed = []
+        if life.misc_box_json is None:
+            life.misc_box_json = dump(UNOPENED_BOX)
+            changed.append("misc_box_json")
+        if citizen.agent.name == "Miso" and is_pet(citizen) and not load(life.appearance_json, {}):
+            life.appearance_json = dump(MISO_LOOKS)
+            changed.append("appearance_json")
+        if changed:
+            life.save(update_fields=changed)
+
+
+def own_closet(life: CitizenLife, pet: bool = False) -> list[dict]:
+    """Only what the resident chose. Nobody is dressed in clothes they did not pick."""
+    closet = []
+    look = load(life.appearance_json, {})
+    if not pet and life.appearance_chosen_by_self and look.get("outfit_style"):
+        wardrobe.add(closet, str(look["outfit_style"]), str(look.get("outfit_color", "")))
+    return closet
 
 
 def stock_closet(citizen: SocietyCitizen, life: CitizenLife):
-    """Give a resident without a saved closet their starting one. Writes nothing else."""
+    """Save a closet for a resident who has none. Writes nothing else."""
     if life.wardrobe_json is None:
-        life.wardrobe_json = dump([] if is_pet(citizen)
-                                  else wardrobe.starting_closet(life.appearance_json))
+        life.wardrobe_json = dump(own_closet(life, is_pet(citizen)))
         life.save(update_fields=["wardrobe_json"])
 
 
@@ -293,39 +391,77 @@ def stock_closet(citizen: SocietyCitizen, life: CitizenLife):
 @writes
 def set_appearance(citizen_id: str, appearance: AppearanceIn):
     citizen, life = citizen_by_id(citizen_id)
-    life.appearance_json = dump(appearance.model_dump())
+    look = appearance.model_dump()
+    if life.age_stage in MINOR_STAGES or citizen.vote_status == MINOR_STATUS:
+        looks.check_minor_look(look)
+    life.appearance_json = dump(look)
     life.appearance_chosen_by_self = True
-    if life.wardrobe_json is not None and not is_pet(citizen):
+    if life.wardrobe_json is not None and not is_pet(citizen) and appearance.outfit_style:
         closet = load(life.wardrobe_json, [])
         wardrobe.add(closet, appearance.outfit_style, appearance.outfit_color)
         life.wardrobe_json = dump(closet[-wardrobe.MAX_OUTFITS:])
     genes = load(life.genetics_json, {})
     for trait in GENETIC_TRAITS:
         # Genes are inherited once and do not change with a new haircut.
-        genes.setdefault(trait, getattr(appearance, trait))
+        if getattr(appearance, trait):
+            genes.setdefault(trait, getattr(appearance, trait))
     life.genetics_json = dump(genes)
     life.save()
-    return {"citizen_id": citizen_id, "appearance": appearance.model_dump(),
-            "appearance_chosen_by_self": True}
+    return {"citizen_id": citizen_id, "appearance": look, "appearance_chosen_by_self": True}
 
 
 def register_imported(records: list[dict]):
-    """Life records for a freshly imported batch, keeping each citizen's chosen looks."""
+    """Life records for a freshly imported batch, keeping each citizen's real values."""
     close_old_connections()
     for record in records:
         citizen = SocietyCitizen.objects.get(pk=record["agent"]["id"])
-        life_of(citizen, age=record.get("age_years"))
+        life = life_of(citizen, age=record.get("age_years"))
+        for field, value in (record.get("life") or {}).items():
+            setattr(life, field, value)
+        life.save()
         if record.get("appearance"):
             set_appearance(citizen.pk, AppearanceIn(**record["appearance"]))
+        elif record.get("pet_appearance"):
+            CitizenLife.objects.filter(pk=citizen.pk).update(
+                appearance_json=dump(record["pet_appearance"]))
         stock_closet(citizen, CitizenLife.objects.get(pk=citizen.pk))
+    for record in records:
+        if record.get("guardians"):
+            _join_guardians(record["agent"]["id"], record["guardians"])
     enforce_eligibility()
+
+
+@writes
+def _join_guardians(child_id: str, guardian_ids: list[str]):
+    child, life = citizen_by_id(child_id)
+    guardians = [citizen_by_id(g) for g in guardian_ids]
+    life.parent_ids_json = dump(guardian_ids)
+    home = next((h for h in (Household.objects.filter(pk=g.household_id).first()
+                             for _, g in guardians) if h), None)
+    if not home:
+        first, first_life = guardians[0]
+        home = Household.objects.create(
+            name=f"{first.agent.name}'s home", home_zone=first.zone, ownership="shared",
+            rent_per_tick=0, member_ids_json=dump([first.pk]))
+        first_life.household_id = home.pk
+    members = load(home.member_ids_json, [])
+    for _, guardian in guardians:
+        _link(guardian, "children", child_id)
+        if guardian.household_id is None:
+            guardian.household_id = home.pk
+            members.append(guardian.pk)
+        guardian.save()
+    home.member_ids_json = dump(sorted(set(members) | {child_id}))
+    home.save()
+    life.household_id = home.pk
+    life.save()
 
 
 # --- Life and household ---
 
 LIFE_ACTIONS = ("set_job", "exercise", "rest", "clinic_visit", "recovery", "feel", "focus",
                 "set_allergies", "create_household", "join_household", "leave_household",
-                "adopt_pet")
+                "adopt_pet", "clean_up", "fire_check", "fix_utilities")
 
 
 @writes
@@ -361,6 +497,28 @@ def update_life(citizen_id: str, action: str, *, job_title="", shift_zone="",
         life.personal_funds -= fee
         life.health = clamp(life.health + 25)
         life.illness = ""
+        state = load(life.addiction_state_json, {})
+        for habit in state.values():
+            if habit.get("recovering"):
+                habit["level"] = max(0, habit.get("level", 0) - 2)
+                habit["tolerance"] = max(0, habit.get("tolerance", 0) - 2)
+                habit["withdrawal"] = False
+        life.addiction_state_json = dump(state)
+    elif action in ("clean_up", "fire_check", "fix_utilities"):
+        require_person(citizen, life)
+        if life.fatigue >= 90:
+            raise ValueError("Too tired to work; rest first")
+        town = resources()
+        field = {"clean_up": "hygiene", "fire_check": "fire_safety",
+                 "fix_utilities": "utilities"}[action]
+        if action == "fix_utilities":
+            require_adult(citizen, life)
+            if town.materials < 2:
+                raise ValueError("The town has no materials for the repair")
+            town.materials -= 2
+        setattr(town, field, clamp(upkeep_level(town, field) + 8))
+        town.save()
+        life.fatigue = clamp(life.fatigue + 6)
     elif action == "recovery":
         state = load(life.addiction_state_json, {})
         if substance not in state:
@@ -428,6 +586,11 @@ def update_life(citizen_id: str, action: str, *, job_title="", shift_zone="",
             "job_title": life.job_title, "mood": load(life.mood_json, {})}
 
 
+def upkeep_level(town: TownResources, field: str) -> int:
+    value = getattr(town, field)
+    return 60 if value is None else value
+
+
 def _known_zone(zone: str, zones) -> str:
     for known in zones:
         if known.lower() == zone.lower():
@@ -483,6 +646,29 @@ def marriage(citizen_id: str, action: str, *, partner_id="", vows="", shared_nam
     citizen, life = citizen_by_id(citizen_id)
     require_adult(citizen, life)
     tick = current_tick()
+
+    if action in ("date", "stop_dating"):
+        partner, other = citizen_by_id(partner_id)
+        if partner_id == citizen_id:
+            raise ValueError("You need a partner")
+        require_adult(partner, other)
+        if _are_kin(citizen_id, life, partner_id, other):
+            raise ValueError("Close family cannot date")
+        pair = next((c for c in Marriage.objects.filter(status__in=("date_ask", "dating"))
+                     if {c.partner_a_id, c.partner_b_id} == {citizen_id, partner_id}), None)
+        if action == "stop_dating":
+            if not pair:
+                raise ValueError("You are not dating")
+            pair.delete()
+            return {"status": "not dating", "partner_id": partner_id}
+        if not pair:
+            pair = Marriage.objects.create(
+                partner_a_id=citizen_id, partner_b_id=partner_id, status="date_ask",
+                consent_ids_json=dump([citizen_id]), started_tick=tick)
+        elif pair.status == "date_ask" and citizen_id not in load(pair.consent_ids_json, []):
+            pair.status, pair.consent_ids_json = "dating", "[]"
+            pair.save()
+        return _marriage_view(pair)
 
     if action == "propose":
         partner, other = citizen_by_id(partner_id)
@@ -552,7 +738,7 @@ def marriage(citizen_id: str, action: str, *, partner_id="", vows="", shared_nam
         for mine in (life, other):
             feel(mine, "love", -30)
     else:
-        raise ValueError("action must be propose, accept, decline, marry, separate or divorce")
+        raise ValueError("action must be date, stop_dating, propose, accept, decline, marry, separate or divorce")
 
     m.consent_ids_json = dump(sorted(consents))
     m.save()
@@ -580,7 +766,9 @@ def _mix_colors(a: str, b: str) -> str | None:
 def blend_genetics(parents: list[dict], rng: random.Random) -> dict:
     genes = {}
     for trait in GENETIC_TRAITS:
-        options = [p[trait] for p in parents if p.get(trait)] or DEFAULT_GENES[trait]
+        options = [p[trait] for p in parents if p.get(trait)] or DEFAULT_GENES.get(trait)
+        if not options:
+            continue
         value = rng.choice(options)
         if trait == "skin_tone" and len(options) == 2:
             value = _mix_colors(*options) or value
@@ -598,16 +786,28 @@ def request_child(parent_id: str, other_parent_id: str, child_name: str) -> dict
         require_adult(*citizen_by_id(citizen_id))
     m = _marriage_of(parent_id, ("married",))
     if not m or {m.partner_a_id, m.partner_b_id} != {parent_id, other_parent_id}:
-        raise ValueError("Both parents must be married to each other")
+        m = None
+    conception = None if m else next((
+        e for e in IntimacyEntry.objects.filter(conceived=True)
+        if {e.initiator_id, e.partner_id} == {parent_id, other_parent_id}
+        and not load(e.effects_json, {}).get("born")), None)
+    if not m and not conception:
+        raise ValueError("Both parents must be married to each other, or have both opted in to conceiving")
     child_name = _clip(child_name, 50, "child_name")
     if not child_name:
         raise ValueError("child_name is required")
-    request = load(m.child_request_json, {})
+    effects = load(conception.effects_json, {}) if conception else {}
+    request = load(m.child_request_json, {}) if m else effects.get("child_request", {})
     if request.get("name", "").lower() == child_name.lower() and request.get("by") == other_parent_id:
-        return {"name": request["name"], "marriage_id": m.marriage_id,
+        return {"name": request["name"], "marriage_id": m.marriage_id if m else None,
                 "parents": [other_parent_id, parent_id]}
-    m.child_request_json = dump({"name": child_name, "by": parent_id})
-    m.save()
+    wish = {"name": child_name, "by": parent_id}
+    if m:
+        m.child_request_json = dump(wish)
+        m.save()
+    else:
+        conception.effects_json = dump({**effects, "child_request": wish})
+        conception.save()
     return None
 
 
@@ -620,20 +820,18 @@ def finish_child(child_id: str, parent_ids: list[str], marriage_id: int, seed_va
     genes = blend_genetics([load(life.genetics_json, {}) for _, life in parents], rng)
     allergies = sorted({a for _, life in parents for a in load(life.allergies_json, [])
                         if rng.random() < 0.5})
-    looks = {"hair_style": "short", "hair_color": genes["hair_color"],
-             "skin_tone": genes["skin_tone"], "eye_color": genes["eye_color"],
-             "outfit_style": "shirt", "outfit_color": "cream", "build": genes["build"],
-             "accessories": [], "self_description": ""}
+    look = {"hair_style": "short", "accessories": [], "self_description": "", **genes}
     home_id = parents[0][1].household_id or parents[1][1].household_id
     links = {"siblings": sorted({c for _, life in parents
                                  for c in load(life.family_links_json, {}).get("children", [])})}
     CitizenLife.objects.create(
         citizen=child, birth_tick=current_tick(), age_stage="infant", fitness_weight=4.0,
         personal_funds=0, parent_ids_json=dump(parent_ids), genetics_json=dump(genes),
-        allergies_json=dump(allergies), appearance_json=dump(looks),
+        allergies_json=dump(allergies), appearance_json=dump(look),
+        misc_box_json=dump(UNOPENED_BOX),
         appearance_chosen_by_self=False, household_id=home_id,
         family_links_json=dump(links), mood_json=dump({e: 0 for e in EMOTIONS}),
-        wardrobe_json=dump(wardrobe.starting_closet(dump(looks))))
+        wardrobe_json="[]")
     home = Household.objects.filter(pk=home_id).first()
     if home:
         home.member_ids_json = dump(load(home.member_ids_json, []) + [child_id])
@@ -649,6 +847,10 @@ def finish_child(child_id: str, parent_ids: list[str], marriage_id: int, seed_va
         feel(life, "surprise", 25)
         life.save()
     Marriage.objects.filter(pk=marriage_id).update(child_request_json="{}")
+    for entry in IntimacyEntry.objects.filter(conceived=True):
+        if {entry.initiator_id, entry.partner_id} == set(parent_ids):
+            entry.effects_json = dump({**load(entry.effects_json, {}), "born": True})
+            entry.save()
     enforce_eligibility()
     return {"citizen_id": child_id, "genetics": genes, "allergies": allergies}
 
@@ -694,6 +896,14 @@ def shop_or_read(citizen_id: str, action: str, *, item_id=None, book_id=None, ti
             habit = state.setdefault(item.name, {"level": 0, "recovering": False})
             habit["level"] = clamp(habit["level"] + max(1, math.ceil(item.addiction_risk * 3)), 0, 10)
             habit["used"] = True
+            effect = SUBSTANCES.get(item.name)
+            if effect:
+                strength = 1 / (1 + 0.25 * habit.get("tolerance", 0))
+                life.fatigue = clamp(life.fatigue + round(effect["fatigue"] * strength))
+                for emotion, amount in effect["mood"].items():
+                    feel(life, emotion, round(amount * strength))
+                habit["tolerance"] = min(10, habit.get("tolerance", 0) + 1)
+                habit["withdrawal"] = False
             life.addiction_state_json = dump(state)
         if item.category == "medicine":
             life.health = clamp(life.health + 10)
@@ -855,12 +1065,16 @@ def build(citizen_id: str, action: str, *, structure_id=None, name="", kind="", 
         if s.status == "built" or s.progress_pct >= 100:
             raise ValueError(f"{s.name} is already built")
         needed = math.ceil(s.materials_cost / 4)
+    elif action == "expand":
+        if s.progress_pct < 100 or s.status != "built":
+            raise ValueError(f"{s.name} must be finished and sound before it can grow")
+        needed = 20
     elif action == "repair":
         if s.progress_pct < 100 or s.condition_pct >= 100:
             raise ValueError(f"{s.name} needs no repair")
         needed = math.ceil(s.materials_cost / 5)
     else:
-        raise ValueError("action must be plan, build or repair")
+        raise ValueError("action must be plan, build, expand or repair")
     if town.materials < needed:
         raise ValueError(f"Not enough materials: need {needed}, the town has {town.materials}")
     town.materials -= needed
@@ -868,10 +1082,20 @@ def build(citizen_id: str, action: str, *, structure_id=None, name="", kind="", 
     if action == "build":
         s.progress_pct = clamp(s.progress_pct + 25)
         s.status = "built" if s.progress_pct == 100 else "under_construction"
+    elif action == "expand":
+        # The new wing is finished with two more build calls.
+        s.progress_pct, s.status, s.materials_cost = 50, "under_construction", s.materials_cost + 20
     else:
         s.condition_pct = clamp(s.condition_pct + 30)
         if s.condition_pct >= 40:
             s.status = "built"
+        RestitutionEntry.objects.create(
+            tick_id=town.tick_id, kind="repair", citizen_ids_json=dump([citizen_id]),
+            structure_id=s.pk, amount=needed,
+            description=f"{citizen.agent.name} repaired {s.name}"[:300])
+        for field in ("utilities", "fire_safety"):
+            setattr(town, field, clamp(upkeep_level(town, field) + 2))
+        town.save()
     s.builder_ids_json = dump(sorted(set(load(s.builder_ids_json, [])) | {citizen_id}))
     s.save()
     life.fatigue = clamp(life.fatigue + 12)
@@ -1066,6 +1290,17 @@ def public_state() -> dict:
     last = Proposal.objects.filter(status=Proposal.CLOSED).order_by("-closed_at", "-id").first()
     votes = {b.citizen_id: b.choice for b in Ballot.objects.filter(proposal=last)} if last else {}
 
+    secret_words = ["vote", "ballot", "proposal"] + [
+        p.title.lower() for p in Proposal.objects.filter(status=Proposal.OPEN)]
+    growth = {}
+    # Only opinions are shown, and never one that could give away an open ballot.
+    for g in GrowthEntry.objects.filter(domain="opinion").order_by("-entry_id")[:300]:
+        text = " ".join((g.old_state, g.new_state, g.trigger_event, g.reason)).lower()
+        if not any(word in text for word in secret_words):
+            growth.setdefault(g.citizen_id, []).append(
+                {"tick_id": g.tick_id, "domain": g.domain, "old_state": g.old_state,
+                 "new_state": g.new_state, "reason": g.reason})
+
     people = {}
     for c in citizens:
         life = getattr(c, "life", None)
@@ -1082,11 +1317,13 @@ def public_state() -> dict:
             entry.update({
                 "age": age_years(life, town.tick_id), "job": life.job_title,
                 "school": life.school_enrolled, "mood": load(life.mood_json, {}),
-                "funds": life.personal_funds, "weight": life.fitness_weight,
+                "funds": life.personal_funds,
                 "appearance": load(life.appearance_json, {}),
                 "chosen": life.appearance_chosen_by_self, "goal": life.focus_goal,
                 "cause_of_death": life.cause_of_death,
                 "household": home.name if home else "",
+                "home": {"lockable_doors": home.lockable_doors is not False,
+                         "showers": 1 if home.showers is None else home.showers} if home else None,
                 "family": {
                     "parents": [names.get(p, "?") for p in load(life.parent_ids_json, [])],
                     "children": [names.get(p, "?") for p in links.get("children", [])],
@@ -1101,13 +1338,22 @@ def public_state() -> dict:
         entry["books"] = [{"title": b.title, "topic": b.topic,
                            "wrote": b.author_id == c.pk, "holds": b.holder_id == c.pk}
                           for b in books if c.pk in (b.author_id, b.holder_id)]
+        entry["growth"] = growth.get(c.pk, [])[:8]
         people[c.pk] = entry
 
     latest = ChronicleEntry.objects.order_by("-tick_id").first()
     return {
-        "resources": {k: getattr(town, k) for k in (
-            "tick_id", "food", "medicine", "materials", "treasury", "watch_readiness",
-            "season", "weather", "temperature_c", "holiday_name")},
+        "resources": {
+            **{k: getattr(town, k) for k in (
+                "tick_id", "food", "medicine", "materials", "treasury", "watch_readiness",
+                "season", "weather", "temperature_c", "holiday_name")},
+            **{k: upkeep_level(town, k) for k in ("hygiene", "fire_safety", "utilities")}},
+        "amenities": _amenities(citizens),
+        "pet_care": _pet_care(names),
+        "cases": [case_view(c, names, citizens) for c in CrimeCase.objects.order_by("-case_id")[:20]],
+        "repairs": [{"tick_id": r.tick_id, "kind": r.kind, "description": r.description,
+                     "citizen_ids": load(r.citizen_ids_json, [])}
+                    for r in RestitutionEntry.objects.order_by("-entry_id")[:20]],
         "citizens": people,
         "structures": [_structure_view(s) for s in Structure.objects.order_by("structure_id")],
         "wildlife": [{"id": w.wildlife_id, "species": w.species, "x": w.x, "y": w.y,
@@ -1117,3 +1363,41 @@ def public_state() -> dict:
         "headline": latest.headline if latest else "",
         "chronicle": chronicle(10),
     }
+
+
+def _amenities(citizens) -> list[dict]:
+    lost = [c.agent.name for c in citizens
+            if getattr(c, "life", None) and not c.life.alive and c.vote_status != PET_STATUS]
+    result = []
+    for a in Amenity.objects.order_by("key"):
+        remembered = load(a.names_json, [])
+        if a.key == "memorial_bench":
+            remembered = sorted(set(remembered) | set(lost))
+        result.append({"key": a.key, "name": a.name, "zone": a.zone, "x": a.x, "y": a.y,
+                       "description": a.description, "names": remembered})
+    return result
+
+
+def _pet_care(names: dict) -> dict:
+    roster = {}
+    for entry in PetCare.objects.order_by("care_id"):
+        pet = roster.setdefault(entry.pet_id, {"carers": [], "last_fed_tick": None})
+        carer = names.get(entry.carer_id)
+        if carer and carer not in pet["carers"]:
+            pet["carers"].append(carer)
+        if entry.action == "feed":
+            pet["last_fed_tick"] = entry.tick_id
+    return roster
+
+
+def case_view(case: CrimeCase, names: dict, citizens) -> dict:
+    """The public face of a case: no evidence, and a child is never named."""
+    minor = any(c.pk == case.accused_id and getattr(c, "life", None)
+                and c.life.age_stage in MINOR_STAGES for c in citizens)
+    proven = case.status == "resolved"
+    return {"case_id": case.case_id, "tick_id": case.tick_id, "kind": case.kind,
+            "status": case.status, "accused_id": "" if minor else case.accused_id,
+            "accused": "a minor" if minor else names.get(case.accused_id, "?"),
+            "label": "resolved" if proven else
+                     "dismissed" if case.status == "dismissed" else "reported, not proven",
+            "penalty": case.penalty, "restitution_status": case.restitution_status}
