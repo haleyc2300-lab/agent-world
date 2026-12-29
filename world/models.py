@@ -103,4 +103,17 @@ class Ballot(models.Model):
         ]
 
 
+class ClerkAuditLog(models.Model):
+    """Append-only: residents can read it, and nothing edits or removes rows."""
+    action = models.CharField(max_length=60)
+    tick_id = models.IntegerField(default=0)
+    caller_label = models.CharField(max_length=120)
+    outcome = models.CharField(max_length=10)  # success, failed or rejected
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        app_label = "world"
+        db_table = "clerk_audit_log"
+
+
 from world.town_models import *  # noqa: E402,F401,F403  (registers the town tables)

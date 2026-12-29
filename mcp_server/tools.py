@@ -3,7 +3,6 @@ MCP tool definitions for Agent World.
 Each tool is self-documenting -- the descriptions teach agents how to behave.
 """
 import asyncio
-import hmac
 import os
 
 from asgiref.sync import sync_to_async
@@ -13,21 +12,9 @@ from world.engine import WorldEngine, INSTRUCTIONS, MAX_AGENTS
 from world.agents import AgentState
 from world.npcs import NPC_PERSONALITIES
 from world.safe_json import safe_dumps
+from mcp_server import clerk
 from mcp_server.town_tools import register_town_tools
 from world import analytics, backup, society, town, town_tick
-
-
-def clerk_authorized(ctx: Context, clerk_token: str = "") -> bool:
-    """
-    Check the clerk secret from `Authorization: Bearer <token>`. The clerk_token
-    argument is only used when the request has no Bearer header.
-    """
-    request = ctx.request_context.request
-    header = request.headers.get("authorization", "") if request is not None else ""
-    token = header[7:].strip() if header[:7].lower() == "bearer " else clerk_token
-    expected = os.environ.get("CLERK_TOKEN", "")
-    return bool(expected) and hmac.compare_digest(
-        token.encode("utf-8", "replace"), expected.encode("utf-8", "replace"))
 
 
 def register_tools(app: FastMCP):
@@ -177,7 +164,7 @@ def register_tools(app: FastMCP):
 
     civic_lock = asyncio.Lock()
     register_society_tools(app, engine, civic_lock)
-    register_town_tools(app, engine, civic_lock, clerk_authorized)
+    register_town_tools(app, engine, civic_lock)
 
 
 def register_society_tools(app: FastMCP, engine: WorldEngine, civic_lock: asyncio.Lock):
@@ -289,8 +276,17 @@ def register_society_tools(app: FastMCP, engine: WorldEngine, civic_lock: asynci
         ),
     )
     async def tally_and_advance_tick(ctx: Context, clerk_token: str = "") -> str:
-        if not clerk_authorized(ctx, clerk_token):
+        if not await clerk.clerk_gate(ctx, clerk_token, "tally_and_advance_tick"):
             return safe_dumps({"error": "Not authorized"})
+        try:
+            results, season = await tally_and_advance()
+        except Exception:
+            await clerk.record("tally_and_advance_tick", "failed")
+            raise
+        await clerk.record("tally_and_advance_tick", "success")
+        return reply({"proposals": results, "clock": engine.clock.copy(), "town": season})
+
+    async def tally_and_advance():
         async with civic_lock:
             results = await sync_to_async(society.tally_open_proposals)()
             for r in results:
@@ -306,7 +302,7 @@ def register_society_tools(app: FastMCP, engine: WorldEngine, civic_lock: asynci
             engine._add_recent_event("town", season["headline"])
             await engine.tick()
             await engine.refresh_town()
-        return reply({"proposals": results, "clock": engine.clock.copy(), "town": season})
+        return results, season
 
     @app.tool(
         name="snapshot_db",
@@ -316,10 +312,25 @@ def register_society_tools(app: FastMCP, engine: WorldEngine, civic_lock: asynci
         ),
     )
     async def snapshot_db(ctx: Context, clerk_token: str = "") -> str:
-        if not clerk_authorized(ctx, clerk_token):
+        if not await clerk.clerk_gate(ctx, clerk_token, "snapshot_db"):
             return safe_dumps({"error": "Not authorized"})
-        async with civic_lock:
-            path = await asyncio.to_thread(
-                backup.snapshot, str(settings.DATABASES["default"]["NAME"]),
-                os.path.join(settings.DATA_DIR, "backups"))
+        try:
+            async with civic_lock:
+                path = await asyncio.to_thread(
+                    backup.snapshot, str(settings.DATABASES["default"]["NAME"]),
+                    os.path.join(settings.DATA_DIR, "backups"))
+        except Exception:
+            await clerk.record("snapshot_db", "failed")
+            raise
+        await clerk.record("snapshot_db", "success")
         return reply({"path": path, "bytes": os.path.getsize(path)})
+
+    @app.tool(
+        name="get_clerk_audit_log",
+        description=(
+            "Public, read-only oversight of the clerk: every snapshot, tally and rejected "
+            "clerk attempt, newest first."
+        ),
+    )
+    async def get_clerk_audit_log(limit: int = 50) -> str:
+        return reply({"entries": await sync_to_async(clerk.recent)(limit)})
