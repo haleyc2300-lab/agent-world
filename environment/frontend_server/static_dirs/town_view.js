@@ -12,10 +12,13 @@ let selectedAgent = null;
 let detailAgent = null;
 let currentZoom = 0.6;
 const agentEventLogs = {};
+let cutaway = localStorage.getItem('cutaway-roofs') === '1';
 
 const tilePx = (x, y) => ({ x: x * TILE + TILE / 2, y: y * TILE + TILE });
 const town = () => worldState.town || { resources: {}, citizens: {}, structures: [], wildlife: [], events: [] };
 const citizen = id => town().citizens[id];
+/** The floor of an enclosed building: four tiles deep, under its roof. */
+const underRoof = (x, y, s) => s.enclosed && Math.abs(x - s.x * TILE) < TownArt.size(s.kind).w / 2 && y > s.y * TILE - 104 && y <= s.y * TILE + 4;
 
 /** Active residents, plus living society citizens who are away (drawn faded). */
 function residents() {
@@ -38,6 +41,8 @@ function lookOf(agent) {
 
 function pillOf(c) {
   if (!c) return '';
+  if (c.fever) return 'FEVER';
+  if (c.hurt) return 'HURT';
   if (c.pet) return 'PET';
   if (c.vote_status === 'ineligible_minor') return 'MINOR';
   return c.vote ? c.vote.toUpperCase() : '';
@@ -157,7 +162,7 @@ class TownScene extends Phaser.Scene {
 
   /** The ground is one painting: repainted when the season or the set of doorways changes. */
   paintGround() {
-    const doors = (town().structures || []).filter(s => s.progress_pct >= 100 && !['bridge', 'garden', 'monument'].includes(s.kind))
+    const doors = (town().structures || []).filter(s => s.progress_pct >= 100 && !['bridge', 'garden', 'monument', 'porch', 'bench', 'field'].includes(s.kind))
       .map(s => { const d = TownArt.doorOffset(s.kind); return [s.x * TILE + d.x, s.y * TILE - d.y]; });
     const signature = this.season + JSON.stringify(doors);
     if (signature === this.groundSignature) return;
@@ -336,7 +341,7 @@ class TownScene extends Phaser.Scene {
   syncBunting() {
     const res = town().resources || {};
     const on = !!res.holiday_name || (town().events || []).some(e => Math.abs(e.tick_id - res.tick_id) <= 4);
-    const done = (town().structures || []).filter(s => s.progress_pct >= 100 && !['bridge', 'garden', 'monument', 'watchtower'].includes(s.kind))
+    const done = (town().structures || []).filter(s => s.progress_pct >= 100 && !['bridge', 'garden', 'monument', 'watchtower', 'porch', 'bench', 'field'].includes(s.kind))
       .sort((a, b) => a.x - b.x);
     const signature = on + done.map(s => s.structure_id).join();
     if (signature === this.buntingSignature) return;
@@ -379,20 +384,23 @@ class TownScene extends Phaser.Scene {
     this.syncDressing();
     const agentsById = Object.fromEntries((worldState.all_agents || []).map(a => [a.id, a]));
     for (const s of list) {
-      const sig = [s.kind, s.x, s.y, s.progress_pct, s.status, s.condition_pct < 40, (s.builder_ids || []).join()].join('|');
+      const sig = [s.kind, s.x, s.y, s.progress_pct, s.status, s.condition_pct < 40, (s.builder_ids || []).join(), JSON.stringify(s.interior || [])].join('|');
       let b = this.buildings[s.structure_id];
       if (b && b.sig === sig) continue;
       if (b) this.dropBuilding(s.structure_id);
       b = this.buildings[s.structure_id] = { sig, parts: [], smoke: [] };
       const x = s.x * TILE, y = s.y * TILE, size = TownArt.size(s.kind);
       const add = part => { b.parts.push(part); return part; };
-      const flat = ['bridge', 'garden'].includes(s.kind);
+      const flat = ['bridge', 'garden', 'field'].includes(s.kind);
       const depth = flat ? DEPTH.decor : DEPTH.world + y - 8;
       if (!flat) add(this.shadow(x, y - 4, size.w * 1.3, 66));
 
       if (s.progress_pct >= 100) {
         const image = add(this.add.image(x, y, textureFor(this, `b-${s.structure_id}-${s.kind}`, () => TownArt.building(s))).setOrigin(0.5, 1).setDepth(depth));
-        Object.assign(b, { image, x, y, w: size.w, h: size.h, flat });
+        Object.assign(b, { image, x, y, w: size.w, h: size.h, flat, enclosed: !!s.enclosed, s });
+        if (s.enclosed) { // the room waits under the roof, behind whoever is in it
+          add(this.add.image(x, y, textureFor(this, `in-${s.structure_id}-${s.kind}-${JSON.stringify(s.interior)}`, () => TownArt.interior(s))).setOrigin(0.5, 1).setDepth(DEPTH.world + y - 200));
+        }
         const chimney = TownArt.chimney(s.kind);
         if (chimney) {
           b.chimney = { x: x - size.w / 2 + chimney.x, y: y - size.h + chimney.y };
@@ -471,6 +479,19 @@ class TownScene extends Phaser.Scene {
     }
   }
 
+  // ---------- trouble ----------
+  syncRogue() {
+    const seen = town().rogue;
+    const near = seen && (residents().find(a => a.zone === seen.zone) || (town().structures || []).find(s => s.zone === seen.zone));
+    if (!near) {
+      if (this.rogue) { this.rogue.destroy(); this.rogue = null; }
+      return;
+    }
+    const at = tilePx(near.x + 4, near.y + 1);
+    if (!this.rogue) this.rogue = this.add.image(at.x, at.y, textureFor(this, 'rogue', () => TownArt.rogue())).setOrigin(0.5, 0.94);
+    this.rogue.setPosition(at.x, at.y).setDepth(DEPTH.world + at.y);
+  }
+
   // ---------- people ----------
   syncPeople() {
     const list = residents(), seen = new Set(), stacked = {};
@@ -480,7 +501,12 @@ class TownScene extends Phaser.Scene {
       const pos = tilePx(agent.x, agent.y);
       // Fan out residents who share a tile so each stays visible and clickable.
       const n = stacked[agent.x + ',' + agent.y] = (stacked[agent.x + ',' + agent.y] || 0) + 1;
-      if (n > 1) { pos.x += (n % 2 ? -1 : 1) * Math.ceil((n - 1) / 2) * 76; pos.y += (n % 2) * 10; }
+      const indoors = (town().structures || []).find(s => underRoof(pos.x, pos.y, s));
+      if (n > 1) { pos.x += (n % 2 ? -1 : 1) * Math.ceil((n - 1) / 2) * (indoors ? 26 : 76); pos.y += (n % 2) * 10; }
+      if (indoors) { // however many share a spot, they stay within the walls
+        const half = TownArt.size(indoors.kind).w / 2 - 22;
+        pos.x = Phaser.Math.Clamp(pos.x, indoors.x * TILE - half, indoors.x * TILE + half);
+      }
       let p = this.people[agent.id];
       if (!p) {
         const random = TownArt.rng(agent.name), textures = personTextures(this, agent);
@@ -504,6 +530,7 @@ class TownScene extends Phaser.Scene {
       p.sprite.setAlpha(away ? 0.78 : 1); p.plate.setAlpha(away ? 0.85 : 1);
       p.ring.setVisible(agent.id === selectedAgent);
       p.homeX = pos.x; p.homeY = pos.y;
+      p.pose = agent.pose || ''; p.indoors = !!indoors;
       p.row = (n - 1) % 3; // stagger nameplates of neighbours
     }
     for (const id of Object.keys(this.people)) {
@@ -514,6 +541,7 @@ class TownScene extends Phaser.Scene {
       delete this.people[id];
     }
     this.takeSeats();
+    this.pairUp();
     for (const agent of list) {
       const p = this.people[agent.id], act = agent.current_action || '';
       if (act.startsWith('saying: "') && act !== p.lastAction) {
@@ -527,7 +555,8 @@ class TownScene extends Phaser.Scene {
   takeSeats() {
     for (const [id, p] of Object.entries(this.people)) {
       if (p.seat && (p.seat.home !== p.homeX + ',' + p.homeY || !this.seats.includes(p.seat))) { p.seat.by = null; p.seat = null; }
-      if (p.seat || p.pet) continue;
+      if (p.seat && (p.pose || p.indoors)) { p.seat.by = null; p.seat = null; }
+      if (p.seat || p.pet || p.pose || p.indoors) continue; // the server already sat these down
       let best = null, reach = Infinity;
       for (const seat of this.seats) {
         if (seat.by && seat.by !== id && this.people[seat.by]?.seat === seat) continue;
@@ -540,6 +569,19 @@ class TownScene extends Phaser.Scene {
     for (const p of Object.values(this.people)) {
       const tx = p.seat ? p.seat.x : p.homeX, ty = p.seat ? p.seat.y : p.homeY;
       if (tx !== p.tx || ty !== p.ty) this.walkTo(p, tx, ty);
+    }
+  }
+
+  /** Whoever is standing or sitting near someone turns towards them. */
+  pairUp() {
+    const all = Object.values(this.people).filter(p => !p.pet && p.pose !== 'sleep');
+    for (const p of all) {
+      let best = null, reach = 100;
+      for (const q of all) {
+        const d = Math.hypot(q.tx - p.tx, q.ty - p.ty);
+        if (q !== p && d < reach && Math.abs(q.tx - p.tx) > 4) { best = q; reach = d; }
+      }
+      p.neighbour = best;
     }
   }
 
@@ -570,7 +612,8 @@ class TownScene extends Phaser.Scene {
       walking = path.t < 1;
       if (!walking) { p.path = null; p.x = p.tx; p.y = p.ty; }
     }
-    const now = this.time.now, sitting = !walking && !!p.seat;
+    const now = this.time.now, asleep = !walking && p.pose === 'sleep';
+    const sitting = !walking && !asleep && (!!p.seat || p.pose === 'sit');
     let frame = 0, facing = p.facing || 1;
     if (walking) {
       frame = [3, 1, 3, 0, 4, 2, 4, 0][Math.floor(p.stride / 9) % 8];
@@ -584,7 +627,7 @@ class TownScene extends Phaser.Scene {
       const nodding = (time + p.phase * 700) % 1900 < 260;
       frame = sitting ? (nodding ? 9 : 12) : (nodding ? 7 : 11);
     } else {
-      facing = 1;
+      facing = p.neighbour && !asleep ? (p.neighbour.x < p.x ? -1 : 1) : 1;
       if (sitting) frame = 5;
     }
     p.facing = facing;
@@ -592,7 +635,9 @@ class TownScene extends Phaser.Scene {
     const breath = walking ? 1 : 1 + Math.sin(time / 650 + p.phase) * 0.014;
     p.sprite.setTexture(p.textures(frame));
     p.sprite.setPosition(p.x, p.y - bob).setScale(facing * p.scale, p.scale * breath)
-      .setAngle(walking ? Math.sin(p.stride / 18 * Math.PI) * 1.6 : 0).setDepth(sitting ? p.seat.depth : DEPTH.world + p.y);
+      .setAngle(walking ? Math.sin(p.stride / 18 * Math.PI) * 1.6 : 0).setDepth(sitting && p.seat ? p.seat.depth : DEPTH.world + p.y);
+    if (asleep) p.sprite.setAngle(-90).setPosition(p.x + 30, p.y - 14); // lying down
+    p.shadow.setVisible(!asleep);
     p.shadow.setPosition(p.x, p.y);
     p.ring.setPosition(p.x, p.y);
     const plate = Phaser.Math.Clamp(0.45 / currentZoom, 0.5, 1); // readable zoomed out
@@ -758,13 +803,17 @@ class TownScene extends Phaser.Scene {
     }
   }
 
-  /** A roof or wall standing in front of someone turns translucent so they are not lost. */
+  /** The roof lifts away while anyone is inside, or for every building in cutaway view. */
   fadeRooflines(delta) {
     for (const b of Object.values(this.buildings)) {
       if (!b.image || b.flat) continue;
-      const hiding = Object.values(this.people).some(p => Math.abs(p.x - b.x) < b.w / 2 - 6 && p.y < b.y - 14 && p.y > b.y - b.h + 24);
-      const alpha = Phaser.Math.Linear(b.image.alpha, hiding ? 0.55 : 1, Math.min(1, delta / 180));
+      const people = Object.values(this.people);
+      const open = b.enclosed && (cutaway || people.some(p => underRoof(p.x, p.y, b.s)));
+      const hiding = people.some(p => Math.abs(p.x - b.x) < b.w / 2 - 6 && p.y < b.y - 14 && p.y > b.y - b.h + 24);
+      const alpha = Phaser.Math.Linear(b.image.alpha, open ? 0 : hiding ? 0.55 : 1, Math.min(1, delta / 260));
       b.image.setAlpha(alpha);
+      for (const puff of b.smoke || []) puff.setVisible(alpha > 0.5);
+      if (b.glow) b.glow.setVisible(alpha > 0.5);
       if (b.lit) b.lit.setAlpha((this.dusk || 0) * alpha);
     }
   }
@@ -1034,6 +1083,14 @@ function updateZoomLabel() { document.getElementById('zoom-label').textContent =
 document.getElementById('zoom-in').addEventListener('click', () => setZoom(currentZoom + 0.2));
 document.getElementById('zoom-out').addEventListener('click', () => setZoom(currentZoom - 0.2));
 
+const roofs = document.getElementById('cutaway');
+roofs.setAttribute('aria-pressed', cutaway);
+roofs.addEventListener('click', () => {
+  cutaway = !cutaway;
+  localStorage.setItem('cutaway-roofs', cutaway ? '1' : '0');
+  roofs.setAttribute('aria-pressed', cutaway);
+});
+
 // ============================================================
 // WEBSOCKET + SIDEBAR
 // ============================================================
@@ -1059,6 +1116,7 @@ function connectWS() {
     gameScene.syncWildlife();
     gameScene.syncAmenities();
     gameScene.syncPeople();
+    gameScene.syncRogue();
     gameScene.applyLight();
     if (!gameScene.fetchedPosts) gameScene.fetchPosts();
     updateHeader();

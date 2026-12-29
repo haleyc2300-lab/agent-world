@@ -168,7 +168,8 @@ def test_building_shopping_and_clerk_actions(world):
         key = ivy["agent_api_key"]
 
         site = await call(app, "build_or_repair_structure", agent_api_key=key, action="plan",
-                          name="Footbridge", kind="bridge", zone="Johnson Park")
+                          name="Footbridge", kind="bridge", zone="Johnson Park",
+                          placement="outdoor", room_kind="bridge")
         for _ in range(4):
             site = await call(app, "build_or_repair_structure", agent_api_key=key,
                               action="build", structure_id=site["structure_id"])

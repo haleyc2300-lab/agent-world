@@ -158,7 +158,8 @@ def heartbeat(citizen_id: str, *, focus_goal="", next_wakeup_at="", thread_id=No
     changed = []
     if focus_goal:
         life.focus_goal = _clip(focus_goal, 280, "focus_goal")
-        changed.append("focus_goal")
+        life.own_goal_tick = current_tick()
+        changed += ["focus_goal", "own_goal_tick"]
     if next_wakeup_at:
         if not parse_time(next_wakeup_at):
             raise ValueError("next_wakeup_at must be an ISO 8601 time, e.g. 2027-01-05T09:00:00Z")

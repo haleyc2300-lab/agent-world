@@ -50,6 +50,8 @@ class AgentState:
     last_seen: float = field(default_factory=time.time)
     sprite_index: int = -1
     is_npc: bool = False
+    pose: str = ""  # "", "sit" or "sleep"
+    driven_at: float = 0.0  # last time they acted through MCP
 
     def to_summary(self) -> dict:
         return {
@@ -62,6 +64,7 @@ class AgentState:
             "zone": self.zone,
             "sprite_index": self.sprite_index,
             "is_npc": self.is_npc,
+            "pose": self.pose,
             "relationships": dict(self.relationships),
         }
 
@@ -231,7 +234,7 @@ class AgentRegistry:
         agent = self.agents.get(agent_id)
         if agent:
             agent.status = "active"
-            agent.last_seen = time.time()
+            agent.last_seen = agent.driven_at = time.time()
 
     def mark_offline(self, agent_id: str):
         agent = self.agents.get(agent_id)

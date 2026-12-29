@@ -11,7 +11,7 @@ from asgiref.sync import sync_to_async
 from mcp.server.fastmcp import Context, FastMCP
 
 from mcp_server.clerk import clerk_authorized, clerk_gate
-from world import phone, society, town
+from world import interiors, phone, society, town
 from world.agents import AgentState
 from world.engine import MAX_AGENTS, WorldEngine
 from world.npcs import NPC_PERSONALITIES
@@ -77,6 +77,39 @@ def register_town_tools(app: FastMCP, engine: WorldEngine, lock: asyncio.Lock):
         engine.agents.add(AgentState(**records[0]["agent"]))
         return records[0]
 
+    async def admit_newcomers(limit: int = 5) -> list[str]:
+        """
+        Everyone waiting in the queue moves in, a few each tick, with no one's say-so.
+        They arrive without a vote until they opt in. The caller holds the lock.
+        """
+        from world.models import Newcomer
+        waiting = await read(lambda: list(
+            Newcomer.objects.filter(status="pending").order_by("applicant_id")[:50]))
+        arrived = []
+        for applicant in waiting:
+            if len(arrived) >= limit or len(engine.agents.agents) >= MAX_AGENTS:
+                break
+            try:
+                await move_in(applicant)
+            except ValueError:
+                continue  # e.g. the name is taken: stays in the queue for the clerk
+            arrived.append(applicant.name)
+        return arrived
+
+    async def move_in(applicant) -> dict:
+        looks = town.load(applicant.appearance_json, {})
+        record = await add_citizen(society.CitizenIn(
+            name=applicant.name, zone="Dorm for Oak Hill College",
+            sprite_index=len(engine.agents.agents), origin_town="Newcomer",
+            personality=applicant.background,
+            appearance=town.AppearanceIn(**looks) if looks else None))
+        await read(town.register_imported, [record])
+        applicant.status = "approved"
+        await read(applicant.save)
+        return record
+
+    engine.admit_newcomers = admit_newcomers
+
     def name(citizen_id: str) -> str:
         agent = engine.agents.get_by_id(citizen_id)
         return agent.name if agent else "Someone"
@@ -141,11 +174,17 @@ def register_town_tools(app: FastMCP, engine: WorldEngine, lock: asyncio.Lock):
             agent_api_key: str, action: str, citizen_id: str = "", partner_id: str = "",
             vows: str = "", shared_name: str = "", witness_ids: list[str] | None = None) -> str:
         async def work():
-            return await read(town.marriage, resident(agent_api_key, citizen_id), action,
-                              partner_id=partner_id, vows=vows, shared_name=shared_name,
-                              witness_ids=witness_ids)
+            who = resident(agent_api_key, citizen_id)
+            result = await read(town.marriage, who, action, partner_id=partner_id, vows=vows,
+                                shared_name=shared_name, witness_ids=witness_ids)
+            if action in ("separate", "divorce", "stop_dating"):
+                other = partner_id if action == "stop_dating" else next(
+                    i for i in (result["partner_a_id"], result["partner_b_id"]) if i != who)
+                await sync_to_async(engine.heartbreak)(who, other)
+            return result
         return await run(work, announce=lambda m:
-                         f"{name(m['partner_a_id'])} and {name(m['partner_b_id'])}: {m['status']}")
+                         f"{name(m['partner_a_id'])} and {name(m['partner_b_id'])}: {m['status']}"
+                         if "partner_a_id" in m else "A couple went their separate ways")
 
     @app.tool(
         name="create_child",
@@ -230,20 +269,25 @@ def register_town_tools(app: FastMCP, engine: WorldEngine, lock: asyncio.Lock):
     @app.tool(
         name="build_or_repair_structure",
         description=(
-            f"action: plan (name, kind, zone, materials_cost), build (structure_id; each call "
-            f"is a quarter of the work), expand (a finished one) or repair (structure_id). Building uses town materials "
-            f"and walks you to the site. Kinds: {', '.join(town.STRUCTURE_KINDS)}."
+            f"action: plan (name, kind, zone, materials_cost, placement, room_kind), build "
+            f"(structure_id; each call is a quarter of the work), expand (a finished one) or "
+            f"repair (structure_id). Building uses town materials and walks you to the site. "
+            f"Kinds: {', '.join(town.STRUCTURE_KINDS)}. plan needs placement 'indoor' or "
+            f"'outdoor' and room_kind. Buildings are indoor; {', '.join(interiors.OUTDOOR_KINDS)} "
+            f"are outdoor. Fixtures ({', '.join(interiors.FIXTURES)}) are indoor room_kinds: they "
+            f"join an enclosed building in the zone, or plan its walls and roof first."
         ),
     )
     async def build_or_repair_structure(
             ctx: Context, action: str, agent_api_key: str = "", citizen_id: str = "",
             clerk_token: str = "", structure_id: int | None = None, name: str = "",
-            kind: str = "", zone: str = "", materials_cost: int = 40) -> str:
+            kind: str = "", zone: str = "", materials_cost: int = 40, placement: str = "",
+            room_kind: str = "") -> str:
         async def work():
             who, _ = await actor(ctx, "build_or_repair_structure", citizen_id, agent_api_key, clerk_token)
             site = await read(town.build, who, action, structure_id=structure_id, name=name,
                               kind=kind, zone=zone, materials_cost=materials_cost,
-                              grid=engine.grid)
+                              grid=engine.grid, placement=placement, room_kind=room_kind)
             builder = engine.agents.get_by_id(who)
             if builder and action != "plan":
                 spot = engine.grid.find_nearest_walkable(site["x"], site["y"] + 1)
@@ -334,17 +378,12 @@ def register_town_tools(app: FastMCP, engine: WorldEngine, lock: asyncio.Lock):
                 raise ValueError("No pending application with that applicant_id")
             result = {"applicant_id": applicant.pk, "name": applicant.name}
             if action == "approve":
-                looks = town.load(applicant.appearance_json, {})
-                record = await add_citizen(society.CitizenIn(
-                    name=applicant.name, zone="Dorm for Oak Hill College",
-                    sprite_index=len(engine.agents.agents), origin_town="Newcomer",
-                    personality=applicant.background,
-                    appearance=town.AppearanceIn(**looks) if looks else None))
-                await read(town.register_imported, [record])
+                record = await move_in(applicant)
                 result.update(citizen_id=record["agent"]["id"], name=record["agent"]["name"],
                               agent_api_key=record["agent"]["api_key"])
-            applicant.status = "approved" if action == "approve" else "rejected"
-            await read(applicant.save)
+            if action == "reject":
+                applicant.status = "rejected"
+                await read(applicant.save)
             return {**result, "status": applicant.status}
         return await run(work)
 
