@@ -98,6 +98,8 @@ class CitizenLife(models.Model):
     care_status = models.CharField(max_length=20, null=True, blank=True)
     hold_until_tick = models.IntegerField(null=True, blank=True)
     care_plan_json = models.TextField(null=True, blank=True)  # private
+    # Learned lean towards each activity (world/cognition.py). Private.
+    action_weights_json = models.TextField(null=True, blank=True)
 
     class Meta:
         app_label = "world"

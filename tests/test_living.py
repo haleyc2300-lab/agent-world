@@ -6,7 +6,7 @@ import pytest
 from asgiref.sync import sync_to_async
 
 from test_town import CLERK, arrive, call, world  # noqa: F401  (fixture)
-from world import brain, interiors
+from world import brain, cognition, interiors
 from world.models import (
     CitizenLife, CrimeCase, Newcomer, SocietyCitizen, Structure, TownResources,
 )
@@ -156,3 +156,17 @@ def test_quiet_residents_climb_the_care_ladder(world):  # noqa: F811
         assert released
 
     run(scenario)
+
+
+def test_choices_are_tiered_and_learned_from_outcomes():
+    rng = random.Random(3)
+    town = {"hour": 12, "temperature": 18, "hygiene": 80, "food": 200}
+    hungry = {"hunger": 80, "job": "baker"}
+    assert {cognition.decide(hungry, town, {}, rng=rng)[0] for _ in range(20)} == {"eat"}
+    assert cognition.decide({"job": "baker"}, town, {}, rng=rng)[0] == "work"
+    weights = {}
+    for _ in range(20):
+        weights = cognition.plasticity_update(weights, "conflict")
+    assert weights["socialise"] == cognition.LOW and weights["comfort"] == cognition.HIGH
+    assert cognition.temperature({"stress": 80}) > cognition.temperature({})
+    assert abs(cognition.settle(weights)["comfort"] - 1) < cognition.HIGH - 1

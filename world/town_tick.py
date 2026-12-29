@@ -9,10 +9,11 @@ import random
 
 
 from world.models import (
+    RestitutionEntry,
     Book, ChronicleEntry, CitizenLife, Household, Institution, Marriage, ShopItem,
     SocietyCitizen, Structure, TownEvent, Wildlife,
 )
-from world import care, survival
+from world import care, cognition, survival
 from world.ripples import ripples
 from world.town import (
     EMOTIONS, MINOR_STAGES, age_years, clamp, dump, enforce_eligibility, feel, is_pet, life_of,
@@ -67,6 +68,7 @@ def run_tick(acted: set = frozenset()) -> dict:
     town.medicine += 2 + alive // 20
     company = _company(citizens, lives)
 
+    before = {pk: (life.hunger or 0, life.fatigue, life.loneliness or 0) for pk, life in lives.items()}
     for citizen in citizens:
         life = lives[citizen.pk]
         if not life.alive:
@@ -109,6 +111,8 @@ def run_tick(acted: set = frozenset()) -> dict:
     _wildlife(rng)
     _terms(tick, lives, notes)
 
+    _learn(tick, citizens, lives, before, fought)
+
     for life in lives.values():
         life.save()
     town.save()
@@ -133,6 +137,28 @@ def run_tick(acted: set = frozenset()) -> dict:
             "weather": town.weather, "temperature_c": town.temperature_c,
             "holiday_name": town.holiday_name, "boosts": boosts, "strains": strains,
             "heartbreaks": heartbroken, "wellness_checks": checks}
+
+
+def _learn(tick, citizens, lives, before, fought):
+    """Each resident draws their own lesson from what the season did to them."""
+    brawlers = {pk for a, b, _ in fought for pk in (a, b)}
+    menders = {pk for r in RestitutionEntry.objects.filter(kind="repair", tick_id__gte=tick - 1)
+               for pk in load(r.citizen_ids_json, [])}
+    for citizen in citizens:
+        life = lives[citizen.pk]
+        if not life.alive or is_pet(citizen):
+            continue
+        hunger, fatigue, lonely = before[citizen.pk]
+        now = life.loneliness or 0
+        outcomes = [name for name, happened in (
+            ("hunger", (life.hunger or 0) > max(hunger, 40)),
+            ("fatigue", life.fatigue > max(fatigue, 60)),
+            ("loneliness", now > lonely), ("company", now < lonely),
+            ("conflict", citizen.pk in brawlers), ("repair", citizen.pk in menders)) if happened]
+        weights = cognition.settle(load(life.action_weights_json, {}))
+        for outcome in outcomes:
+            weights = cognition.plasticity_update(weights, outcome)
+        life.action_weights_json = dump(weights)
 
 
 def _upkeep(town, lives, notes):

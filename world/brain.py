@@ -115,7 +115,7 @@ def score(person: dict, world: dict, relief: dict | None = None,
         know = 0.15 if person.get("read_founders") else 0.0
         light = 0.0 if d["night"] else 1.0
         out["water"] = ((0.28 + know) * light, FOUNDING_WHY["water"])
-        out["drains"] = ((0.2 + know + (100 - world.get("hygiene", 60)) / 150) * light,
+        out["drains"] = ((0.2 + know + (100 - world.get("hygiene", 60)) / 300) * light,
                          FOUNDING_WHY["drains"])
         out["tend"] = ((0.25 + know + (0.4 if world.get("food", 200) < 80 else 0)) * light,
                        FOUNDING_WHY["tend"])

@@ -1430,6 +1430,7 @@ def public_state() -> dict:
                 "cause_of_death": life.cause_of_death,
                 # Only what anyone passing could see.
                 "fever": bool(life.illness), "hurt": bool(life.injury),
+                "tired": life.fatigue >= 65, "unwell": life.health < 50,
                 "household": home.name if home else "",
                 "home": {"lockable_doors": home.lockable_doors is not False,
                          "showers": 1 if home.showers is None else home.showers} if home else None,

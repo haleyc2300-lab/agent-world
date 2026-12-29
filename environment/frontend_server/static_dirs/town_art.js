@@ -1087,9 +1087,11 @@ const TownArt = (() => {
     ctx.stroke();
   }
 
-  function person(look, frame) {
-    const c = canvas(96 * RES, 124 * RES), ctx = c.getContext('2d');
+  /** face: { mood: 'neutral'|'frown'|'smile'|'tired', talk, blink, gaze: -1|0|1 } */
+  function person(look, frame, face = {}) {
+    const c = canvas(96 * RES, 140 * RES), ctx = c.getContext('2d');
     ctx.scale(RES, RES);
+    ctx.translate(0, 16); // headroom for hats over the taller figure
     const minor = !!look.minor;
     const skin = color(look.skin_tone, '#d9a06f'), hair = color(look.hair_color, '#5a3a28');
     const eyes = color(look.eye_color, '#4a3426');
@@ -1125,11 +1127,17 @@ const TownArt = (() => {
     const tall = has(look.height, /tall/) ? 1 : has(look.height, /short|small|petite/) ? 0.9 : 0.95;
     ctx.translate(0, 120 * (1 - tall)); ctx.scale(1, tall);
 
-    const headX = cx + (slouch ? 2 : 0) + (pose.turn ? 3 : 0), headDy = (slouch ? 3 : upright ? -1 : 0) + (pose.nod ? 4 : 0);
-    const gaze = pose.turn ? 1.6 : 0;
+    const headX = cx + (slouch ? 2 : 0) + (pose.turn ? 3 : 0), headDy = (slouch ? 2 : upright ? -0.5 : 0) + (pose.nod ? 2 : 0);
+    const gaze = pose.turn ? 1.6 : (face.gaze || 0) * 1.8;
+    // Proportions: about 5.5 heads tall when grown, 4.2 while young.
+    const longer = minor ? 18 : 30, stretch = minor ? 1.1 : 1.2, headScale = minor ? 0.56 : 0.48;
+    const hipY = 92 - longer;
+    const chin = 92 - 37 * stretch - longer + drop + headDy;
+    /** Draw in the head's own 48px coordinates (chin at y 63), shrunk onto the neck. */
+    const onNeck = () => { ctx.translate(headX, chin); ctx.scale(headScale, headScale); ctx.translate(-cx, -63); };
 
     // hair behind the body
-    ctx.save(); ctx.translate(headX - cx, headDy + drop);
+    ctx.save(); onNeck();
     if (has(style, /long|waves|loc/)) box(ctx, cx - 28, 24, 56, 58, 22, shade(hair, -0.15));
     if (has(style, /pony/)) blob(ctx, cx + 28, 50, 10, 24, shade(hair, -0.15), -0.35);
     if (has(style, /braid/)) for (const d of [-1, 1]) for (let i = 0; i < 5; i++) blob(ctx, cx + d * (25 + i), 44 + i * 9, 7, 6, shade(hair, i % 2 ? -0.2 : 0));
@@ -1146,11 +1154,12 @@ const TownArt = (() => {
     }
     if (!pose.sit) [-1, 1].forEach((d, i) => {
       const lift = i ? liftR : liftL, x = cx + d * 9;
-      box(ctx, x - 6, 92, 12, 22 - lift, 5, barelegs ? shade(skin, -0.06) : trousers);
-      if (!barelegs) line(ctx, [[x - 2, 96], [x - 2, 110 - lift]], shade(trousers, 0.18), 1.5);
+      box(ctx, x - 6, hipY, 12, 114 - hipY - lift, 5, barelegs ? shade(skin, -0.06) : trousers);
+      if (!barelegs) line(ctx, [[x - 2, hipY + 4], [x - 2, 110 - lift]], shade(trousers, 0.18), 1.5);
+      else blob(ctx, x, (hipY + 114 - lift) / 2, 4, 2.5, shade(skin, -0.14)); // knee
       if (!minor && has(outfit, /fishnet|stocking/)) {
-        for (let y = 96; y < 112 - lift; y += 4) line(ctx, [[x - 5, y], [x + 5, y + 4]], '#1f1a17aa', 0.8);
-        for (let y = 96; y < 112 - lift; y += 4) line(ctx, [[x + 5, y], [x - 5, y + 4]], '#1f1a17aa', 0.8);
+        for (let y = hipY + 4; y < 112 - lift; y += 4) line(ctx, [[x - 5, y], [x + 5, y + 4]], '#1f1a17aa', 0.8);
+        for (let y = hipY + 4; y < 112 - lift; y += 4) line(ctx, [[x + 5, y], [x - 5, y + 4]], '#1f1a17aa', 0.8);
       }
       if (punk && !barelegs) line(ctx, [[x - 4, 104 - lift], [x + 3, 102 - lift]], '#d9d4cc', 1.5);
 
@@ -1169,8 +1178,9 @@ const TownArt = (() => {
         blob(ctx, x + 3 * d, 113 - lift, 3, 1.3, '#ffffff33');
       }
     });
-    ctx.translate(0, drop);
     if (look.garden_dirt) for (const d of [-1, 1]) { blob(ctx, cx + d * 9, 103, 5, 3.5, '#6b4a2acc'); blob(ctx, cx + d * 7, 108, 2, 2, '#6b4a2aaa'); }
+    // Everything above the hips rides on the longer legs, the torso drawn a little longer too.
+    ctx.save(); ctx.translate(0, drop - longer + 92); ctx.scale(1, stretch); ctx.translate(0, -92);
 
     // arms, swinging opposite to the legs
     const sleeve = shade(cloth, -0.12);
@@ -1279,26 +1289,39 @@ const TownArt = (() => {
       for (const dx of [-3, 0, 3]) line(ctx, [[a.hx + dx, a.hy - 3], [a.hx + dx * 1.5 + 2, a.hy - 9]], skin, 2.5);
     }
 
-    // head
-    ctx.save(); ctx.translate(headX - cx, headDy);
+    ctx.restore();
+
+    // neck, then head
+    box(ctx, headX - 4.5, chin - 4, 9, 4 + 8 * stretch, 3, shade(skin, -0.1));
+    ctx.save(); onNeck();
     blob(ctx, cx - 24, 42, 5, 7, shade(skin, -0.08)); blob(ctx, cx + 24, 42, 5, 7, shade(skin, -0.08));
     blob(ctx, cx, 39, 24, 24, shade(skin, -0.08));
     blob(ctx, cx - 1.5, 38, 22.5, 23, skin);
     const liner = words(look.eyeliner), makeup = minor ? '' : words(look.makeup);
     for (const d of [-1, 1]) {
       if (has(makeup, /shadow|smoky|goth|glitter/)) blob(ctx, cx + d * 9, 39, 7, 5, has(makeup, /smoky|goth|black/) ? '#2b242299' : '#8a5ea799');
-      blob(ctx, cx + d * 9, 42, 4.2, 5, '#fff'); blob(ctx, cx + d * 9 + gaze, 43, 3, 3.8, eyes);
-      blob(ctx, cx + d * 9 + gaze, 43.5, 1.4, 1.8, '#1f1a17');
-      blob(ctx, cx + d * 9 + 1, 41, 1.1, 1.1, '#fff'); blob(ctx, cx + d * 15, 50, 4.5, 2.8, 'rgba(222,104,92,0.32)');
-      line(ctx, [[cx + d * 5, 34], [cx + d * 13, 33.5]], shade(hair, -0.2), 1.6);
+      if (face.blink) line(ctx, [[cx + d * 5, 43], [cx + d * 9, 45], [cx + d * 13, 43]], '#2a1f19', 2.4);
+      else {
+        blob(ctx, cx + d * 9, 42, 4.4, 5, '#fff'); blob(ctx, cx + d * 9 + gaze, 43, 3.2, 3.8, eyes);
+        blob(ctx, cx + d * 9 + gaze, 43.5, 1.6, 1.9, '#1f1a17');
+        blob(ctx, cx + d * 9 + 1 + gaze, 41, 1.1, 1.1, '#fff');
+        if (face.mood === 'tired') { box(ctx, cx + d * 9 - 5, 36, 10, 6.5, 2, skin); line(ctx, [[cx + d * 4.5, 42.5], [cx + d * 13.5, 42.5]], shade(skin, -0.35), 1.6); }
+      }
+      blob(ctx, cx + d * 15, 50, 4.5, 2.8, 'rgba(222,104,92,0.28)');
+      // brows: level at rest, drawn down in the middle when troubled, lifted when warm
+      const [inner, outer] = face.mood === 'frown' ? [37, 32] : face.mood === 'smile' ? [33, 33] : face.mood === 'tired' ? [34, 35.5] : [34, 34];
+      line(ctx, [[cx + d * 4.5, inner], [cx + d * 13.5, outer]], shade(hair, -0.3), face.mood === 'frown' ? 3 : 2.2);
       if (!minor && (liner || has(makeup, /liner|goth/))) {
         line(ctx, [[cx + d * 5, 39], [cx + d * 9, 36.8], [cx + d * 13.5, 39], [cx + d * (has(liner, /wing|cat|heavy|bold/) ? 18 : 15), 37]],
           color(liner, '#141114'), has(liner, /heavy|thick|bold/) ? 2.6 : 1.7);
       }
     }
     line(ctx, [[cx - 0.5, 46], [cx - 1.5, 49], [cx + 0.5, 49.5]], shade(skin, -0.25), 1);
-    if (has(makeup, /lip|goth/)) blob(ctx, cx, 54, 5.5, 2.6, color(makeup.replace(/eye\w*/g, ''), goth || has(makeup, /goth/) ? '#2b2422' : '#a8324a'));
-    else { ctx.strokeStyle = shade(skin, -0.5); ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(cx, 49, 6, 0.2 * Math.PI, 0.8 * Math.PI); ctx.stroke(); }
+    const lips = has(makeup, /lip|goth/) ? color(makeup.replace(/eye\w*/g, ''), goth || has(makeup, /goth/) ? '#2b2422' : '#a8324a') : shade(skin, -0.5);
+    if (face.talk) { blob(ctx, cx, 55, 5, 4.6, lips); blob(ctx, cx, 55.5, 3.4, 3, '#4a1f1c'); }
+    else if (face.mood === 'smile') { ctx.strokeStyle = lips; ctx.lineWidth = 2.6; ctx.beginPath(); ctx.arc(cx, 49, 7, 0.2 * Math.PI, 0.8 * Math.PI); ctx.stroke(); }
+    else if (face.mood === 'frown') { ctx.strokeStyle = lips; ctx.lineWidth = 2.6; ctx.beginPath(); ctx.arc(cx, 60, 6.5, 1.22 * Math.PI, 1.78 * Math.PI); ctx.stroke(); }
+    else line(ctx, [[cx - 5, 55], [cx + 5, 55]], lips, 2.4);
     if (look.freckles && !has(look.freckles, /^(none|no)$/)) for (const d of [-1, 1]) for (const [x, y] of [[11, 49], [15, 48], [13, 52], [18, 51], [8, 50]]) blob(ctx, cx + d * x, y, 1.1, 1.1, shade(skin, -0.38));
     const scars = words(look.scars);
     if (scars) {

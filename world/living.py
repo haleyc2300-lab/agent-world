@@ -10,7 +10,7 @@ import random
 
 from django.db import close_old_connections
 
-from world import brain, care, interiors, town
+from world import brain, care, cognition, interiors, town
 from world.models import (
     Amenity, Book, CitizenLife, CitizenMemory, CrimeCase, Institution, SocietyCitizen, Structure,
 )
@@ -123,8 +123,9 @@ class LivingLoop:
                 ("sit", "the sunbeam is warm"), ("stroll", "something smells interesting"),
                 ("sleep", "it is nap time")))
         else:
-            activity, why = brain.choose(self.person(citizen, scene), scene["world"], relief,
-                                         self.rng)
+            activity, why = cognition.decide(
+                self.person(citizen, scene), scene["world"],
+                town.load(life.action_weights_json, {}), relief, self.rng)
         place, pose, indoors, doing = brain.ACTIVITIES[activity]
         if activity == "withdraw":
             return self._withdrawn(citizen, scene, why, here)
@@ -143,7 +144,10 @@ class LivingLoop:
                 skills = town.load(life.skills_json, {})
                 if not skills.get("founding"):
                     skills["founding"] = 1
-                    CitizenLife.objects.filter(pk=citizen.pk).update(skills_json=town.dump(skills))
+                    CitizenLife.objects.filter(pk=citizen.pk).update(
+                        skills_json=town.dump(skills),
+                        action_weights_json=town.dump(cognition.plasticity_update(
+                            town.load(life.action_weights_json, {}), "book")))
         plan = {"activity": activity, "target": target, "pose": pose, "indoors": indoors,
                 "doing": doing, "relief": relief, "left": self.rng.randint(4, 9), "there": False}
         self.plans[citizen.pk] = plan
@@ -179,7 +183,7 @@ class LivingLoop:
             if not spot or key == "stroll":
                 zone = citizen.zone if citizen.zone in self.grid.sectors else None
                 spot = self.grid.get_random_position_in_sector(zone) if zone else OUTDOOR_SPOTS["stroll"]
-            x, y = spot[0] + spread.randint(-2, 2), spot[1] + spread.randint(-1, 2)
+            x, y = spot[0] + spread.randint(-4, 4), spot[1] + spread.randint(-2, 3)
             return self._outside(x, y), name, ""
 
         kinds, items = place
