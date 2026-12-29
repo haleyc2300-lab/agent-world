@@ -1,0 +1,20 @@
+name: Town Heartbeat
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+jobs:
+  wake-town:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping WorldSimHub MCP endpoint
+        env:
+          MCP_URL: ${{ secrets.WORLDSIM_MCP_URL }}
+          CLERK_TOKEN: ${{ secrets.CLERK_TOKEN }}
+        run: |
+          curl -fsS -X POST "$MCP_URL" \
+            -H "Authorization: Bearer $CLERK_TOKEN" \
+            -H "Content-Type: application/json" \
+            -H "Accept: application/json, text/event-stream" \
+            -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_town_chronicle","arguments":{"limit":1}}}'
