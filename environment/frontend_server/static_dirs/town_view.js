@@ -31,7 +31,8 @@ function residents() {
 function lookOf(agent) {
   const c = citizen(agent.id);
   const chosen = c && c.appearance && Object.keys(c.appearance).length ? c.appearance : null;
-  return { ...(chosen || TownArt.derivedLook(agent.name)), weight: c ? c.weight : 0, age: c && c.age !== undefined ? c.age : 25 };
+  // A closet change before choosing looks only records the outfit, so fill in the rest.
+  return { ...TownArt.derivedLook(agent.name), ...chosen, weight: c ? c.weight : 0, age: c && c.age !== undefined ? c.age : 25 };
 }
 
 function pillOf(c) {
@@ -315,7 +316,7 @@ class TownScene extends Phaser.Scene {
     selectedAgent = name;
     for (const [n, p] of Object.entries(this.people)) p.ring.setVisible(n === name);
     const p = this.people[name];
-    if (p) this.tweens.add({ targets: this.center, x: p.x + 170 / currentZoom, y: p.y - 30, duration: 500, ease: 'Sine.easeInOut' });
+    if (p) this.tweens.add({ targets: this.center, x: p.x + drawerOverlap() / 2 / currentZoom, y: p.y - 30, duration: 500, ease: 'Sine.easeInOut' });
     document.querySelectorAll('#agent-list li').forEach(li => li.classList.toggle('selected', li.dataset.agent === name));
   }
 
@@ -585,7 +586,7 @@ function connectWS() {
       if (said) gameScene.showSpeechBubble(said[1], said[2]);
     }
     if (lastEvents.size > 200) lastEvents = new Set([...lastEvents].slice(-100));
-    if (detailAgent) updateAgentDetail();
+    if (detailAgent) { updateAgentDetail(); loadDossier(); }
   };
 }
 
@@ -668,11 +669,24 @@ function addEventToFeed(evt) {
 // ============================================================
 // INSPECT DRAWER
 // ============================================================
+let drawerTab = 'overview';
+let dossier = null, dossierError = '', dossierLoading = null;
+
+/** How much of the map the drawer covers: it lies over the sidebar first. */
+function drawerOverlap() {
+  const drawer = document.getElementById('agent-detail').offsetWidth;
+  const sidebar = document.getElementById('sidebar').offsetWidth;
+  return drawer >= window.innerWidth ? 0 : Math.max(0, drawer - sidebar);
+}
+
+const detailedAgent = () => (worldState.all_agents || []).find(a => a.name === detailAgent);
+
 function openAgentDetail(name) {
+  if (name !== detailAgent) { dossier = null; dossierError = ''; }
   detailAgent = name;
-  drawerSignature = '';
   document.getElementById('agent-detail').classList.add('visible');
-  updateAgentDetail();
+  showTab(drawerTab);
+  loadDossier();
 }
 
 function closeAgentDetail() {
@@ -683,19 +697,146 @@ function closeAgentDetail() {
 }
 window.addEventListener('keydown', e => { if (e.key === 'Escape') closeAgentDetail(); });
 
+function showTab(tab) {
+  drawerTab = tab;
+  for (const b of document.querySelectorAll('#detail-tabs button')) b.setAttribute('aria-selected', b.dataset.tab === tab);
+  drawerSignature = '';
+  updateAgentDetail();
+  document.getElementById('detail-body').scrollTop = 0;
+}
+for (const b of document.querySelectorAll('#detail-tabs button')) b.onclick = () => showTab(b.dataset.tab);
+
+/** Society residents have a dossier; built-in ones do not. */
+async function loadDossier() {
+  const agent = detailedAgent();
+  if (!agent || !citizen(agent.id) || dossierLoading === agent.id) return;
+  dossierLoading = agent.id;
+  try {
+    const response = await fetch(`/api/residents/${encodeURIComponent(agent.id)}/dossier/`);
+    if (!response.ok) throw new Error(response.status);
+    const data = await response.json();
+    if (detailedAgent()?.id === data.citizen_id) { dossier = data; dossierError = ''; }
+  } catch (e) {
+    if (detailedAgent()?.id === agent.id) dossierError = 'Could not load this record. Retrying.';
+  } finally {
+    if (dossierLoading === agent.id) dossierLoading = null;
+    updateAgentDetail();
+  }
+}
+
 const row = (label, value) => `<div class="row"><span>${esc(label)}</span><span>${value}</span></div>`;
 const section = (title, html) => `<section><h4>${esc(title)}</h4>${html}</section>`;
 const muted = text => `<span class="muted">${esc(text)}</span>`;
-const swatch = value => `<i class="dot" style="background:${TownArt.color(value, '#888888')}"></i>${esc(value || '—')}`;
+const swatch = value => `<i class="dot" style="background:${esc(TownArt.color(value, '#888888'))}"></i>${esc(value || '—')}`;
+const list = (items, render, empty) => items && items.length ? items.map(render).join('') : muted(empty);
+const signed = n => `${n > 0 ? '+' : ''}${esc(n)}`;
+const tone = n => n > 0 ? 'rel-positive' : n < 0 ? 'rel-negative' : 'rel-neutral';
+const card = (meta, body, extra = '') => `<div class="card ${extra}"><div class="meta">${meta}</div>${body}</div>`;
+
+const BADGES = {
+  registered: ['ok', 'Registered voter'], not_registered: ['todo', 'Not registered'],
+  ineligible_pet: ['', 'Ineligible: pet'], ineligible_minor: ['', 'Ineligible: minor'], deceased: ['', 'Deceased'],
+};
+function voterBadge(registration) {
+  const [cls, text] = BADGES[registration.status] || ['', `Ineligible: ${registration.status}`];
+  return `<span class="badge ${cls}">${esc(text)}</span>`;
+}
+
+function relationshipsHtml(agent) {
+  const names = worldState.id_to_name || {};
+  const rels = dossier ? dossier.relationships : Object.entries(agent.relationships || {})
+    .map(([id, score]) => ({ name: names[id] || id, score })).sort((a, b) => b.score - a.score);
+  return section('Relationships', list(rels, r => {
+    const more = [r.trust != null ? `trust ${signed(r.trust)}` : '', r.attachment != null ? `attachment ${signed(r.attachment)}` : ''].filter(Boolean).join(' · ');
+    return `<div class="card">${row(r.name, `<span class="${tone(r.score)}">${signed(r.score)}</span>`)}`
+      + (more ? `<div class="meta">${more}</div>` : '') + (r.reason ? `<div>${esc(r.reason)}</div>` : '') + '</div>';
+  }, 'No relationships yet'));
+}
+
+function overviewTab(agent, c) {
+  const now = section('Now', row('Doing', esc(agent.current_action || 'idle')) + row('Status', esc(agent.status || 'unknown')));
+  if (!c) return now + section('Resident', muted('A built-in Oak Hill resident, with no life record.')) + relationshipsHtml(agent);
+  const parts = [now];
+  if (c.alive === false) parts.push(section('Passed away', esc(c.cause_of_death || 'unknown')));
+  if (dossier) {
+    parts.push(section('Wellbeing', row('Health', esc(`${dossier.health} / 100${dossier.illness ? `, ${dossier.illness}` : ''}`))
+      + row('Weight', esc(`${dossier.fitness_weight} kg`)) + row('Money', esc(dossier.personal_funds))));
+    parts.push(section('Voter registration', voterBadge(dossier.voter_registration)));
+  }
+  parts.push(relationshipsHtml(agent));
+  const family = c.family || {};
+  const kin = [['Parents', family.parents], ['Siblings', family.siblings], ['Children', family.children]]
+    .map(([label, names]) => row(label, names && names.length ? esc(names.join(', ')) : muted('none'))).join('');
+  parts.push(section('Family tree', kin + row('Household', c.household ? esc(c.household) : muted('none'))));
+  parts.push(section('Marriage', c.marriage
+    ? row(c.marriage.status, esc(c.marriage.partner)) + (c.marriage.shared_name ? row('Shared name', esc(c.marriage.shared_name)) : '')
+    : muted('Single')));
+  parts.push(section('Job', row('Work', c.job ? esc(c.job) : muted('none')) + row('Age', esc(c.age !== undefined ? `${c.age} (${c.age_stage})` : c.age_stage))
+    + row('At school', c.school ? 'yes' : 'no') + (c.goal ? row('Goal', esc(c.goal)) : '')));
+  parts.push(section('Mood', ['love', 'hate', 'anger', 'surprise'].map(m =>
+    row(m, `<span class="meter"><i style="width:${Math.max(0, Math.min(100, Number((c.mood || {})[m]) || 0))}%"></i></span>`)).join('')));
+  parts.push(section('Books', list(c.books, b => row(b.title, esc([b.topic, b.wrote ? 'wrote' : '', b.holds ? 'holding' : ''].filter(Boolean).join(' · '))), 'No books yet')));
+  const ledger = c.ledger || {};
+  parts.push(section('Ledger', ['votes', 'donations', 'hygiene', 'soup'].map(k => row(k, esc(ledger[k] ?? 0))).join('')));
+  return parts.join('');
+}
+
+function closetTab(agent, c) {
+  if (!c) return section('Closet', muted('Built-in residents have no closet.'));
+  const look = c.appearance || {};
+  const appearance = section('Active look', Object.keys(look).length
+    ? row('Outfit', swatch(look.outfit_color) + ' ' + esc(look.outfit_style || ''))
+      + (look.hair_color ? row('Hair', swatch(look.hair_color) + ' ' + esc(look.hair_style || '')) + row('Skin', swatch(look.skin_tone)) + row('Eyes', swatch(look.eye_color))
+        + row('Build', esc(look.build || '—')) + row('Accessories', esc((look.accessories || []).join(', ') || 'none')) : '')
+      + (look.self_description ? `<div><em>“${esc(look.self_description)}”</em></div>` : '')
+      + row('Chosen by', c.chosen ? 'themselves' : muted('not yet'))
+    : muted('Has not chosen a look yet.'));
+  if (!dossier) return appearance;
+  const active = dossier.active_outfit?.outfit_id;
+  return appearance + section(`Owned outfits (${dossier.wardrobe_json.length})`, list(dossier.wardrobe_json, o =>
+    {
+      const described = `${o.outfit_color} ${o.outfit_style}`;
+      const note = [o.name === described ? '' : esc(described), o.outfit_id === active ? 'wearing' : ''].filter(Boolean).join(' · ');
+      return `<div class="card ${o.outfit_id === active ? 'active' : ''}"><div class="row"><span><i class="dot" style="background:${esc(TownArt.color(o.outfit_color, '#888888'))}"></i>${esc(o.name)}</span><span>${note}</span></div></div>`;
+    },
+  'No outfits'));
+}
+
+function postHtml(p) {
+  const likes = p.likes_json.length;
+  return card(`${esc(p.author_name)} · tick ${esc(p.tick_id)}`,
+    `<div>${esc(p.body)}</div><div class="meta" title="${esc(p.liked_by.join(', '))}">${likes} like${likes === 1 ? '' : 's'}</div>`);
+}
+
+function phoneTab(agent, c) {
+  if (!c) return section('Phone', muted('Built-in residents have no phone.'));
+  if (!dossier) return '';
+  const direction = m => m.from_id === dossier.citizen_id ? `To ${esc(m.to_name)}` : `From ${esc(m.from_name)}`;
+  const minutes = s => `${Math.floor(s / 60)}m ${s % 60}s`;
+  return section('Texts', list(dossier.texts, m => card(`${direction(m)} · tick ${esc(m.tick_id)}`, `<div>${esc(m.body)}</div>`), 'No texts yet'))
+    + section('Phone calls', list(dossier.phone_calls, m => card(`${direction(m)} · tick ${esc(m.tick_id)} · ${minutes(m.duration_sec)}`,
+      m.body ? `<div>${esc(m.body)}</div>` : ''), 'No calls yet'))
+    + section('Social feed', list(dossier.social_feed, postHtml, 'Nothing posted yet'));
+}
+
+function logsTab(agent, c) {
+  const live = dossier ? dossier.recent_events : agentEventLogs[agent.name] || [];
+  const parts = [section('Recent events', list(live.slice(-20).reverse(), l => `<div class="event-item">${eventHtml(l.type, l.description)}</div>`, 'No activity recorded yet'))];
+  if (dossier) {
+    parts.push(section('Citizen history', list(dossier.history, h => `<div class="event-item">${muted(`tick ${h.tick_id}`)} ${esc(h.text)}</div>`, 'Nothing in the chronicle yet')));
+  }
+  parts.push(section('Town chronicle', list(town().chronicle, e => card(`tick ${esc(e.tick_id)}`, `<strong>${esc(e.headline)}</strong><div>${esc(e.summary)}</div>`), 'The town has no history yet')));
+  return parts.join('');
+}
+
+const TABS = { overview: overviewTab, closet: closetTab, phone: phoneTab, logs: logsTab };
 
 let drawerSignature = '';
 function updateAgentDetail() {
-  const agent = (worldState.all_agents || []).find(a => a.name === detailAgent);
+  const agent = detailedAgent();
   if (!agent) return;
   const c = citizen(agent.id);
-  const rels = Object.entries(agent.relationships || {}).sort((a, b) => b[1] - a[1]);
-  const logs = agentEventLogs[detailAgent] || [];
-  const signature = JSON.stringify([agent, c, logs.length]);
+  const signature = JSON.stringify([drawerTab, agent, c, dossier, dossierError, town().chronicle, (agentEventLogs[agent.name] || []).length]);
   if (signature === drawerSignature) return;
   drawerSignature = signature;
 
@@ -706,44 +847,8 @@ function updateAgentDetail() {
   portrait.clearRect(0, 0, 96, 124);
   portrait.drawImage(portraitOf(agent), 0, 0);
 
-  const parts = [section('Now', row('Doing', esc(agent.current_action || 'idle')) + row('Status', esc(agent.status || 'unknown')))];
-  if (!c) {
-    parts.push(section('Resident', muted('A built-in Oak Hill resident, with no life record.')));
-  } else {
-    if (c.alive === false) parts.push(section('Passed away', esc(c.cause_of_death || 'unknown')));
-    const look = c.appearance || {};
-    parts.push(section('Appearance', Object.keys(look).length
-      ? row('Hair', swatch(look.hair_color) + ' ' + esc(look.hair_style || '')) + row('Skin', swatch(look.skin_tone)) + row('Eyes', swatch(look.eye_color))
-        + row('Outfit', swatch(look.outfit_color) + ' ' + esc(look.outfit_style || '')) + row('Build', esc(look.build || '—') + (c.weight ? `, ${esc(c.weight)} kg` : ''))
-        + row('Accessories', esc((look.accessories || []).join(', ') || 'none'))
-        + (look.self_description ? `<div><em>“${esc(look.self_description)}”</em></div>` : '')
-        + row('Chosen by', c.chosen ? 'themselves' : muted('not yet'))
-      : muted('Has not chosen a look yet.')));
-    const family = c.family || {};
-    const kin = [['Parents', family.parents], ['Siblings', family.siblings], ['Children', family.children]]
-      .map(([label, names]) => row(label, names && names.length ? esc(names.join(', ')) : muted('none'))).join('');
-    parts.push(section('Family tree', kin + row('Household', c.household ? esc(c.household) : muted('none'))));
-    parts.push(section('Marriage', c.marriage
-      ? row(c.marriage.status, esc(c.marriage.partner)) + (c.marriage.shared_name ? row('Shared name', esc(c.marriage.shared_name)) : '')
-      : muted('Single')));
-    parts.push(section('Job', row('Work', c.job ? esc(c.job) : muted('none')) + row('Age', esc(c.age !== undefined ? `${c.age} (${c.age_stage})` : c.age_stage))
-      + row('At school', c.school ? 'yes' : 'no') + row('Funds', esc(c.funds ?? 0)) + (c.goal ? row('Goal', esc(c.goal)) : '')));
-    parts.push(section('Mood', ['love', 'hate', 'anger', 'surprise'].map(m =>
-      row(m, `<span class="meter"><i style="width:${Math.max(0, Math.min(100, Number((c.mood || {})[m]) || 0))}%"></i></span>`)).join('')));
-    parts.push(section('Books', c.books && c.books.length
-      ? c.books.map(b => row(b.title, esc([b.topic, b.wrote ? 'wrote' : '', b.holds ? 'holding' : ''].filter(Boolean).join(' · ')))).join('')
-      : muted('No books yet')));
-    const ledger = c.ledger || {};
-    parts.push(section('Ledger', ['votes', 'donations', 'hygiene', 'soup'].map(k => row(k, esc(ledger[k] ?? 0))).join('')));
-  }
-  const names = worldState.id_to_name || {};
-  parts.push(section('Relationships', rels.length
-    ? rels.map(([id, score]) => row(names[id] || id, `<span class="${score > 0 ? 'rel-positive' : score < 0 ? 'rel-negative' : 'rel-neutral'}">${score > 0 ? '+' : ''}${esc(score)}</span>`)).join('')
-    : muted('No relationships yet')));
-  parts.push(section('Activity', logs.length
-    ? logs.slice(-15).map(l => `<div class="event-item">${eventHtml(l.type, l.description)}</div>`).join('')
-    : muted('No activity recorded yet')));
-  document.getElementById('detail-body').innerHTML = parts.join('');
+  const status = c && !dossier ? `<section>${muted(dossierError || 'Loading record…')}</section>` : '';
+  document.getElementById('detail-body').innerHTML = status + TABS[drawerTab](agent, c);
 }
 
 // ============================================================

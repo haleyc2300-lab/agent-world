@@ -67,6 +67,17 @@ def api_world_state(request):
     return HttpResponse(json.dumps(state), content_type="application/json")
 
 
+def api_resident_dossier(request, citizen_id):
+    """One resident's record for the viewer's drawer. Public, like the viewer itself."""
+    from django.http import JsonResponse
+    from world import phone
+    from world.engine import WorldEngine
+    try:
+        return JsonResponse(phone.dossier(citizen_id, WorldEngine.get_instance()))
+    except ValueError as e:
+        return JsonResponse({"error": str(e)}, status=404)
+
+
 def api_health(request):
     """Health check endpoint."""
     import json
@@ -81,6 +92,7 @@ urlpatterns = [
     path('', viewer_page, name='viewer'),
     path('about/', about_page, name='about'),
     path('api/world_state/', api_world_state, name='world_state'),
+    path('api/residents/<str:citizen_id>/dossier/', api_resident_dossier, name='resident_dossier'),
     path('api/health/', api_health, name='health'),
     path('mcp', mcp_proxy, name='mcp_proxy'),
 

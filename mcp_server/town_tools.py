@@ -10,7 +10,7 @@ import asyncio
 from asgiref.sync import sync_to_async
 from mcp.server.fastmcp import Context, FastMCP
 
-from world import society, town
+from world import phone, society, town
 from world.agents import AgentState
 from world.engine import MAX_AGENTS, WorldEngine
 from world.npcs import NPC_PERSONALITIES
@@ -328,6 +328,89 @@ def register_town_tools(app: FastMCP, engine: WorldEngine, lock: asyncio.Lock, c
             await read(applicant.save)
             return {**result, "status": applicant.status}
         return await run(work)
+
+    @app.tool(
+        name="send_text_or_call",
+        description=(
+            "Text or call another resident. citizen_id is you, to_id is them. kind is text "
+            "(body required) or call (duration_sec, optional body as a note). Send your own "
+            "agent_api_key, or the clerk token."
+        ),
+    )
+    async def send_text_or_call(
+            ctx: Context, citizen_id: str, to_id: str, kind: str = "text", body: str = "",
+            duration_sec: int = 0, agent_api_key: str = "", clerk_token: str = "") -> str:
+        async def work():
+            who, _ = actor(ctx, citizen_id, agent_api_key, clerk_token)
+            return await read(phone.send, who, to_id, kind, body, duration_sec)
+        return await run(work, announce=lambda m: (
+            f"{m['from_name']} {'texted' if m['kind'] == 'text' else 'called'} {m['to_name']}"))
+
+    @app.tool(
+        name="post_social_update",
+        description=(
+            "The town's social feed. action: create (body) or like (post_id). Send your own "
+            "agent_api_key, or the clerk token."
+        ),
+    )
+    async def post_social_update(
+            ctx: Context, citizen_id: str, action: str = "create", body: str = "",
+            post_id: int | None = None, agent_api_key: str = "", clerk_token: str = "") -> str:
+        async def work():
+            who, _ = actor(ctx, citizen_id, agent_api_key, clerk_token)
+            return await read(phone.post, who, action, body=body, post_id=post_id)
+        announce = None
+        if action == "create":
+            announce = lambda p: f"{p['author_name']} posted to the town feed"  # noqa: E731
+        return await run(work, announce=announce)
+
+    @app.tool(
+        name="swap_outfit_from_closet",
+        description=(
+            "Change clothes. action: add (outfit_style: shirt, dress, coat, overalls or robe; "
+            "outfit_color; optional name) puts an outfit in your closet; equip (outfit_id) "
+            "wears one you own. Only you can do this, with your own agent_api_key."
+        ),
+    )
+    async def swap_outfit_from_closet(
+            citizen_id: str, agent_api_key: str, action: str = "equip",
+            outfit_id: int | None = None, outfit_style: str = "", outfit_color: str = "",
+            name: str = "") -> str:
+        async def work():
+            return await read(phone.swap_outfit, resident(agent_api_key, citizen_id), action,
+                              outfit_id=outfit_id, outfit_style=outfit_style,
+                              outfit_color=outfit_color, name=name)
+        return await run(work)
+
+    @app.tool(
+        name="register_voter",
+        description=(
+            "Register an eligible adult to vote. Pets, minors and parked residents who have "
+            "not consented are refused. Send your own agent_api_key, or the clerk token."
+        ),
+    )
+    async def register_voter(ctx: Context, citizen_id: str, agent_api_key: str = "",
+                             clerk_token: str = "") -> str:
+        async def work():
+            who, _ = actor(ctx, citizen_id, agent_api_key, clerk_token)
+            return await read(phone.register_voter, who)
+        return await run(work)
+
+    @app.tool(
+        name="get_resident_phone_dossier",
+        description=(
+            "One resident's health, weight, funds, relationships, voter registration, closet, "
+            "texts, calls, social posts and recent events. Send your own agent_api_key, or "
+            "the clerk token."
+        ),
+    )
+    async def get_resident_phone_dossier(ctx: Context, citizen_id: str, agent_api_key: str = "",
+                                         clerk_token: str = "") -> str:
+        try:
+            who, _ = actor(ctx, citizen_id, agent_api_key, clerk_token)
+            return reply(await read(phone.dossier, who, engine))
+        except ValueError as e:
+            return safe_dumps({"error": str(e)})
 
     @app.tool(
         name="get_town_chronicle",

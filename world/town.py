@@ -14,6 +14,7 @@ import random
 from django.db import close_old_connections, connection, transaction
 from pydantic import BaseModel, ConfigDict, Field
 
+from world import wardrobe
 from world.models import (
     Ballot, Book, ChronicleEntry, CitizenLife, Contract, Household, Institution,
     Marriage, Newcomer, Proposal, ShopItem, SocietyCitizen, Structure, TownEvent,
@@ -273,10 +274,18 @@ def seed():
 
 
 def prepare():
-    """Run at startup: the starting town, and a life record for each citizen."""
+    """Run at startup: the starting town, and a life record and closet for each citizen."""
     seed()
     for citizen in SocietyCitizen.objects.all():
-        life_of(citizen)
+        stock_closet(citizen, life_of(citizen))
+
+
+def stock_closet(citizen: SocietyCitizen, life: CitizenLife):
+    """Give a resident without a saved closet their starting one. Writes nothing else."""
+    if life.wardrobe_json is None:
+        life.wardrobe_json = dump([] if is_pet(citizen)
+                                  else wardrobe.starting_closet(life.appearance_json))
+        life.save(update_fields=["wardrobe_json"])
 
 
 # --- Appearance ---
@@ -286,6 +295,10 @@ def set_appearance(citizen_id: str, appearance: AppearanceIn):
     citizen, life = citizen_by_id(citizen_id)
     life.appearance_json = dump(appearance.model_dump())
     life.appearance_chosen_by_self = True
+    if life.wardrobe_json is not None and not is_pet(citizen):
+        closet = load(life.wardrobe_json, [])
+        wardrobe.add(closet, appearance.outfit_style, appearance.outfit_color)
+        life.wardrobe_json = dump(closet[-wardrobe.MAX_OUTFITS:])
     genes = load(life.genetics_json, {})
     for trait in GENETIC_TRAITS:
         # Genes are inherited once and do not change with a new haircut.
@@ -304,6 +317,7 @@ def register_imported(records: list[dict]):
         life_of(citizen, age=record.get("age_years"))
         if record.get("appearance"):
             set_appearance(citizen.pk, AppearanceIn(**record["appearance"]))
+        stock_closet(citizen, CitizenLife.objects.get(pk=citizen.pk))
     enforce_eligibility()
 
 
@@ -618,7 +632,8 @@ def finish_child(child_id: str, parent_ids: list[str], marriage_id: int, seed_va
         personal_funds=0, parent_ids_json=dump(parent_ids), genetics_json=dump(genes),
         allergies_json=dump(allergies), appearance_json=dump(looks),
         appearance_chosen_by_self=False, household_id=home_id,
-        family_links_json=dump(links), mood_json=dump({e: 0 for e in EMOTIONS}))
+        family_links_json=dump(links), mood_json=dump({e: 0 for e in EMOTIONS}),
+        wardrobe_json=dump(wardrobe.starting_closet(dump(looks))))
     home = Household.objects.filter(pk=home_id).first()
     if home:
         home.member_ids_json = dump(load(home.member_ids_json, []) + [child_id])
@@ -1100,4 +1115,5 @@ def public_state() -> dict:
                      for w in Wildlife.objects.order_by("wildlife_id")],
         "events": [_event_view(e) for e in TownEvent.objects.filter(status="scheduled")],
         "headline": latest.headline if latest else "",
+        "chronicle": chronicle(10),
     }
