@@ -53,6 +53,11 @@ class Command(BaseCommand):
         # Spawn NPC agents
         engine.initialize_npcs(npc_count)
 
+        # Starting buildings, shops and wildlife; existing rows are left alone
+        from world import town
+        town.prepare()
+        engine.town_view = town.public_state()
+
         # Set up broadcast callback for WebSocket
         async def broadcast_to_viewers(state):
             try:

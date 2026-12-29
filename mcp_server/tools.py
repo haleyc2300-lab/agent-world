@@ -13,7 +13,8 @@ from world.engine import WorldEngine, INSTRUCTIONS, MAX_AGENTS
 from world.agents import AgentState
 from world.npcs import NPC_PERSONALITIES
 from world.safe_json import safe_dumps
-from world import analytics, backup, society
+from mcp_server.town_tools import register_town_tools
+from world import analytics, backup, society, town, town_tick
 
 
 def clerk_authorized(ctx: Context, clerk_token: str = "") -> bool:
@@ -174,11 +175,12 @@ def register_tools(app: FastMCP):
                 }
         return safe_dumps({"result": relationships, "instructions": INSTRUCTIONS})
 
-    register_society_tools(app, engine)
-
-
-def register_society_tools(app: FastMCP, engine: WorldEngine):
     civic_lock = asyncio.Lock()
+    register_society_tools(app, engine, civic_lock)
+    register_town_tools(app, engine, civic_lock, clerk_authorized)
+
+
+def register_society_tools(app: FastMCP, engine: WorldEngine, civic_lock: asyncio.Lock):
 
     def reply(result) -> str:
         return safe_dumps({"result": result})
@@ -216,8 +218,11 @@ def register_society_tools(app: FastMCP, engine: WorldEngine):
         name="import_citizens_batch",
         description=(
             "Seed new citizens in one call: name, zone, sprite_index, memories, ledgers and "
-            "relationship links. All or nothing. Existing residents are never changed; a taken "
-            "name is rejected. Returns each new citizen's agent_api_key."
+            "relationship links, and the appearance each citizen picked for themselves. All or "
+            "nothing. Existing residents are never changed; a taken name is rejected, except that "
+            "a newcomer sharing a built-in resident's name is stored as 'Name (origin_town)'. "
+            "Returns each new citizen's citizen_id and agent_api_key, and whether they still "
+            "need to call set_my_appearance."
         ),
     )
     async def import_citizens_batch(citizens: list[society.CitizenIn]) -> str:
@@ -235,8 +240,13 @@ def register_society_tools(app: FastMCP, engine: WorldEngine):
             await sync_to_async(society.save_citizens)(records)
             for record in records:
                 engine.agents.add(AgentState(**record["agent"]))
+            await sync_to_async(town.register_imported)(records)
+            await engine.refresh_town()
         return reply({"imported": [
-            {"name": r["agent"]["name"], "agent_api_key": r["agent"]["api_key"]} for r in records
+            {"name": r["agent"]["name"], "citizen_id": r["agent"]["id"],
+             "agent_api_key": r["agent"]["api_key"],
+             "needs_appearance": r["appearance"] is None}
+            for r in records
         ]})
 
     @app.tool(
@@ -274,7 +284,8 @@ def register_society_tools(app: FastMCP, engine: WorldEngine):
         name="tally_and_advance_tick",
         description=(
             "Clerk only (Authorization: Bearer header, or clerk_token). Close all open "
-            "proposals, count the ballots and advance the world by one tick."
+            "proposals, count the ballots and advance the world by one tick: one season of "
+            "weather, upkeep, health, ageing, events and a town_chronicle entry."
         ),
     )
     async def tally_and_advance_tick(ctx: Context, clerk_token: str = "") -> str:
@@ -287,8 +298,15 @@ def register_society_tools(app: FastMCP, engine: WorldEngine):
                 engine._add_recent_event(
                     "tally", f"Proposal #{r['id']} {outcome}: {r['title']} "
                              f"({r['tally']['yes']} yes, {r['tally']['no']} no)")
+            season = await sync_to_async(town_tick.run_tick)()
+            for a, b in season.pop("boosts"):
+                engine.relationships.update_score(engine.agents.agents, a, b, 2)
+                for agent_id in (a, b):
+                    await sync_to_async(engine.agents.save_agent)(agent_id)
+            engine._add_recent_event("town", season["headline"])
             await engine.tick()
-        return reply({"proposals": results, "clock": engine.clock.copy()})
+            await engine.refresh_town()
+        return reply({"proposals": results, "clock": engine.clock.copy(), "town": season})
 
     @app.tool(
         name="snapshot_db",
