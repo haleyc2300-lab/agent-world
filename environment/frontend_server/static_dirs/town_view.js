@@ -12,10 +12,13 @@ let selectedAgent = null;
 let detailAgent = null;
 let currentZoom = 0.6;
 const agentEventLogs = {};
+let cutaway = localStorage.getItem('cutaway-roofs') === '1';
 
 const tilePx = (x, y) => ({ x: x * TILE + TILE / 2, y: y * TILE + TILE });
 const town = () => worldState.town || { resources: {}, citizens: {}, structures: [], wildlife: [], events: [] };
 const citizen = id => town().citizens[id];
+/** The floor of an enclosed building: four tiles deep, under its roof. */
+const underRoof = (x, y, s) => s.enclosed && Math.abs(x - s.x * TILE) < TownArt.size(s.kind).w / 2 && y > s.y * TILE - 104 && y <= s.y * TILE + 4;
 
 /** Active residents, plus living society citizens who are away (drawn faded). */
 function residents() {
@@ -38,6 +41,8 @@ function lookOf(agent) {
 
 function pillOf(c) {
   if (!c) return '';
+  if (c.fever) return 'FEVER';
+  if (c.hurt) return 'HURT';
   if (c.pet) return 'PET';
   if (c.vote_status === 'ineligible_minor') return 'MINOR';
   return c.vote ? c.vote.toUpperCase() : '';
@@ -59,10 +64,20 @@ function personTextures(scene, agent) {
   const c = citizen(agent.id), pet = c && c.pet;
   const look = pet ? c.appearance || {} : lookOf(agent);
   const sig = (pet ? 'pet:' : 'person:') + agent.name + JSON.stringify(look);
-  return frame => {
+  return (frame, face) => {
     const f = pet && frame > 4 ? 0 : frame;
-    return textureFor(scene, sig + ':' + f, () => pet ? TownArt.pet(agent.name, f, look) : TownArt.person(look, f));
+    const key = !pet && face ? `:${face.mood}:${face.talk ? 1 : 0}${face.blink ? 1 : 0}:${face.gaze}` : '';
+    return textureFor(scene, sig + ':' + f + key, () => pet ? TownArt.pet(agent.name, f, look) : TownArt.person(look, f, face || {}));
   };
+}
+
+const TROUBLED = ['anger', 'hate', 'grief', 'sadness', 'fear'];
+/** What shows on a resident's face, from the town's record of how they are. */
+function moodOf(c) {
+  const mood = (c && c.mood) || {};
+  if (c && (c.fever || c.hurt || c.unwell) || TROUBLED.some(e => mood[e] >= 30)) return 'frown';
+  if (c && c.tired) return 'tired';
+  return ['love', 'joy', 'happiness'].some(e => mood[e] >= 40) ? 'smile' : 'neutral';
 }
 
 // ============================================================
@@ -157,7 +172,7 @@ class TownScene extends Phaser.Scene {
 
   /** The ground is one painting: repainted when the season or the set of doorways changes. */
   paintGround() {
-    const doors = (town().structures || []).filter(s => s.progress_pct >= 100 && !['bridge', 'garden', 'monument'].includes(s.kind))
+    const doors = (town().structures || []).filter(s => s.progress_pct >= 100 && !['bridge', 'garden', 'monument', 'porch', 'bench', 'field'].includes(s.kind))
       .map(s => { const d = TownArt.doorOffset(s.kind); return [s.x * TILE + d.x, s.y * TILE - d.y]; });
     const signature = this.season + JSON.stringify(doors);
     if (signature === this.groundSignature) return;
@@ -336,7 +351,7 @@ class TownScene extends Phaser.Scene {
   syncBunting() {
     const res = town().resources || {};
     const on = !!res.holiday_name || (town().events || []).some(e => Math.abs(e.tick_id - res.tick_id) <= 4);
-    const done = (town().structures || []).filter(s => s.progress_pct >= 100 && !['bridge', 'garden', 'monument', 'watchtower'].includes(s.kind))
+    const done = (town().structures || []).filter(s => s.progress_pct >= 100 && !['bridge', 'garden', 'monument', 'watchtower', 'porch', 'bench', 'field'].includes(s.kind))
       .sort((a, b) => a.x - b.x);
     const signature = on + done.map(s => s.structure_id).join();
     if (signature === this.buntingSignature) return;
@@ -379,20 +394,23 @@ class TownScene extends Phaser.Scene {
     this.syncDressing();
     const agentsById = Object.fromEntries((worldState.all_agents || []).map(a => [a.id, a]));
     for (const s of list) {
-      const sig = [s.kind, s.x, s.y, s.progress_pct, s.status, s.condition_pct < 40, (s.builder_ids || []).join()].join('|');
+      const sig = [s.kind, s.x, s.y, s.progress_pct, s.status, s.condition_pct < 40, (s.builder_ids || []).join(), JSON.stringify(s.interior || [])].join('|');
       let b = this.buildings[s.structure_id];
       if (b && b.sig === sig) continue;
       if (b) this.dropBuilding(s.structure_id);
       b = this.buildings[s.structure_id] = { sig, parts: [], smoke: [] };
       const x = s.x * TILE, y = s.y * TILE, size = TownArt.size(s.kind);
       const add = part => { b.parts.push(part); return part; };
-      const flat = ['bridge', 'garden'].includes(s.kind);
+      const flat = ['bridge', 'garden', 'field'].includes(s.kind);
       const depth = flat ? DEPTH.decor : DEPTH.world + y - 8;
       if (!flat) add(this.shadow(x, y - 4, size.w * 1.3, 66));
 
       if (s.progress_pct >= 100) {
         const image = add(this.add.image(x, y, textureFor(this, `b-${s.structure_id}-${s.kind}`, () => TownArt.building(s))).setOrigin(0.5, 1).setDepth(depth));
-        Object.assign(b, { image, x, y, w: size.w, h: size.h, flat });
+        Object.assign(b, { image, x, y, w: size.w, h: size.h, flat, enclosed: !!s.enclosed, s });
+        if (s.enclosed) { // the room waits under the roof, behind whoever is in it
+          add(this.add.image(x, y, textureFor(this, `in-${s.structure_id}-${s.kind}-${JSON.stringify(s.interior)}`, () => TownArt.interior(s))).setOrigin(0.5, 1).setDepth(DEPTH.world + y - 200));
+        }
         const chimney = TownArt.chimney(s.kind);
         if (chimney) {
           b.chimney = { x: x - size.w / 2 + chimney.x, y: y - size.h + chimney.y };
@@ -471,6 +489,19 @@ class TownScene extends Phaser.Scene {
     }
   }
 
+  // ---------- trouble ----------
+  syncRogue() {
+    const seen = town().rogue;
+    const near = seen && (residents().find(a => a.zone === seen.zone) || (town().structures || []).find(s => s.zone === seen.zone));
+    if (!near) {
+      if (this.rogue) { this.rogue.destroy(); this.rogue = null; }
+      return;
+    }
+    const at = tilePx(near.x + 4, near.y + 1);
+    if (!this.rogue) this.rogue = this.add.image(at.x, at.y, textureFor(this, 'rogue', () => TownArt.rogue())).setOrigin(0.5, 0.94);
+    this.rogue.setPosition(at.x, at.y).setDepth(DEPTH.world + at.y);
+  }
+
   // ---------- people ----------
   syncPeople() {
     const list = residents(), seen = new Set(), stacked = {};
@@ -480,13 +511,18 @@ class TownScene extends Phaser.Scene {
       const pos = tilePx(agent.x, agent.y);
       // Fan out residents who share a tile so each stays visible and clickable.
       const n = stacked[agent.x + ',' + agent.y] = (stacked[agent.x + ',' + agent.y] || 0) + 1;
-      if (n > 1) { pos.x += (n % 2 ? -1 : 1) * Math.ceil((n - 1) / 2) * 76; pos.y += (n % 2) * 10; }
+      const indoors = (town().structures || []).find(s => underRoof(pos.x, pos.y, s));
+      if (n > 1) { pos.x += (n % 2 ? -1 : 1) * Math.ceil((n - 1) / 2) * (indoors ? 26 : 76); pos.y += (n % 2) * 10; }
+      if (indoors) { // however many share a spot, they stay within the walls
+        const half = TownArt.size(indoors.kind).w / 2 - 22;
+        pos.x = Phaser.Math.Clamp(pos.x, indoors.x * TILE - half, indoors.x * TILE + half);
+      }
       let p = this.people[agent.id];
       if (!p) {
         const random = TownArt.rng(agent.name), textures = personTextures(this, agent);
         p = this.people[agent.id] = {
           x: pos.x, y: pos.y, homeX: pos.x, homeY: pos.y, tx: pos.x, ty: pos.y, stride: 0, path: null, seat: null,
-          phase: random() * 6.28, speed: 62 + random() * 46, bubble: null, lastAction: null, talkUntil: 0, listenUntil: 0,
+          phase: random() * 6.28, speed: 62 + random() * 46, nextBlink: 0, wanderAt: 0, bubble: null, lastAction: null, talkUntil: 0, listenUntil: 0,
           shadow: this.shadow(pos.x, pos.y, 46, 18, false),
           ring: this.add.ellipse(pos.x, pos.y, 52, 24).setStrokeStyle(3, 0xffd45a).setVisible(false).setDepth(DEPTH.shadow + 1),
           sprite: this.add.image(pos.x, pos.y, textures(0)).setOrigin(0.5, 0.94),
@@ -497,6 +533,7 @@ class TownScene extends Phaser.Scene {
       p.name = agent.name;
       p.pet = !!(c && c.pet);
       p.textures = personTextures(this, agent);
+      p.mood = moodOf(c);
       p.scale = scaleOf(c);
       p.shadow.setDisplaySize(160 * p.scale, 56 * p.scale);
       p.plate.setTexture(textureFor(this, `plate:${agent.name}:${pillOf(c)}`, () => TownArt.nameplate(agent.name, pillOf(c))));
@@ -504,6 +541,7 @@ class TownScene extends Phaser.Scene {
       p.sprite.setAlpha(away ? 0.78 : 1); p.plate.setAlpha(away ? 0.85 : 1);
       p.ring.setVisible(agent.id === selectedAgent);
       p.homeX = pos.x; p.homeY = pos.y;
+      p.pose = agent.pose || ''; p.indoors = !!indoors;
       p.row = (n - 1) % 3; // stagger nameplates of neighbours
     }
     for (const id of Object.keys(this.people)) {
@@ -514,6 +552,7 @@ class TownScene extends Phaser.Scene {
       delete this.people[id];
     }
     this.takeSeats();
+    this.pairUp();
     for (const agent of list) {
       const p = this.people[agent.id], act = agent.current_action || '';
       if (act.startsWith('saying: "') && act !== p.lastAction) {
@@ -527,7 +566,8 @@ class TownScene extends Phaser.Scene {
   takeSeats() {
     for (const [id, p] of Object.entries(this.people)) {
       if (p.seat && (p.seat.home !== p.homeX + ',' + p.homeY || !this.seats.includes(p.seat))) { p.seat.by = null; p.seat = null; }
-      if (p.seat || p.pet) continue;
+      if (p.seat && (p.pose || p.indoors)) { p.seat.by = null; p.seat = null; }
+      if (p.seat || p.pet || p.pose || p.indoors) continue; // the server already sat these down
       let best = null, reach = Infinity;
       for (const seat of this.seats) {
         if (seat.by && seat.by !== id && this.people[seat.by]?.seat === seat) continue;
@@ -539,7 +579,22 @@ class TownScene extends Phaser.Scene {
     }
     for (const p of Object.values(this.people)) {
       const tx = p.seat ? p.seat.x : p.homeX, ty = p.seat ? p.seat.y : p.homeY;
-      if (tx !== p.tx || ty !== p.ty) this.walkTo(p, tx, ty);
+      // head somewhere new only when the spot itself changes, not after a wander
+      const spot = tx + ',' + ty;
+      if (spot !== p.spot) { p.spot = spot; this.walkTo(p, tx, ty); }
+    }
+  }
+
+  /** Whoever is standing or sitting near someone turns towards them. */
+  pairUp() {
+    const all = Object.values(this.people).filter(p => !p.pet && p.pose !== 'sleep');
+    for (const p of all) {
+      let best = null, reach = 100;
+      for (const q of all) {
+        const d = Math.hypot(q.tx - p.tx, q.ty - p.ty);
+        if (q !== p && d < reach && Math.abs(q.tx - p.tx) > 4) { best = q; reach = d; }
+      }
+      p.neighbour = best;
     }
   }
 
@@ -550,27 +605,55 @@ class TownScene extends Phaser.Scene {
     if (length < 2) { p.x = tx; p.y = ty; p.path = null; return; }
     const bow = (Math.random() - 0.5) * Math.min(length * 0.4, 130);
     p.path = {
+      nx: dx / length, ny: dy / length, sway: Math.min(5, length / 20),
       x0: p.x, y0: p.y, cx: p.x + dx / 2 - dy / length * bow, cy: p.y + dy / 2 + dx / length * bow, t: 0,
       seconds: Phaser.Math.Clamp(length / (p.speed * (0.85 + Math.random() * 0.3)), 0.5, 9),
     };
   }
 
+  /** One frame along a curved route, with a slightly uneven pace and a little sway to each side. */
+  smooth_motion(p, delta) {
+    const path = p.path;
+    if (!path) return { walking: false, heading: 0 };
+    path.t = Math.min(1, path.t + delta / 1000 / path.seconds);
+    const t = path.t, e = 0.5 * t + 0.5 * t * t * (3 - 2 * t) + Math.sin(t * Math.PI * 3) * 0.012 * Math.sin(p.phase), u = 1 - e;
+    // fades to nothing at both ends, so they still arrive exactly
+    const sway = Math.sin(t * Math.PI) * Math.sin(t * 9 + p.phase) * path.sway;
+    const x = u * u * path.x0 + 2 * u * e * path.cx + e * e * p.tx - path.ny * sway;
+    const y = u * u * path.y0 + 2 * u * e * path.cy + e * e * p.ty + path.nx * sway;
+    const heading = x - p.x;
+    p.stride += Math.hypot(x - p.x, y - p.y);
+    p.x = x; p.y = y;
+    if (path.t < 1) return { walking: true, heading };
+    p.path = null; p.x = p.tx; p.y = p.ty;
+    return { walking: false, heading };
+  }
+
+  /**
+   * Between the server's moves, someone on their feet potters about where they are:
+   * inside stays inside the same walls, outside stays near their spot and out of buildings.
+   */
+  free_movement_controller(p, time) {
+    if (p.path || p.seat || p.pose || p.pet) { p.wanderAt = 0; return; }
+    if (!p.wanderAt) p.wanderAt = time + 3000 + Math.random() * 7000;
+    if (time < p.wanderAt || this.time.now < Math.max(p.talkUntil, p.listenUntil)) return;
+    p.wanderAt = 0;
+    const tx = p.homeX + (Math.random() - 0.5) * 90, ty = p.homeY + (Math.random() - 0.5) * 50;
+    const buildings = town().structures || [];
+    const home = buildings.find(s => underRoof(p.homeX, p.homeY, s));
+    const inside = buildings.find(s => underRoof(tx, ty, s));
+    const valid = home
+      ? inside === home && Math.abs(tx - home.x * TILE) < TownArt.size(home.kind).w / 2 - 22 && ty > home.y * TILE - 92 && ty < home.y * TILE - 6
+      : !inside && tx > 0 && ty > 0 && tx < WORLD_W && ty < WORLD_H;
+    if (valid) this.walkTo(p, tx, ty);
+  }
+
   /** Move one person along their route and pick the pose: walking, sitting, talking or listening. */
   animatePerson(p, time, delta) {
-    let walking = false, heading = 0;
-    if (p.path) {
-      const path = p.path;
-      path.t = Math.min(1, path.t + delta / 1000 / path.seconds);
-      // ease in and out, with a little unevenness in the pace
-      const t = path.t, e = 0.5 * t + 0.5 * t * t * (3 - 2 * t) + Math.sin(t * Math.PI * 3) * 0.012 * Math.sin(p.phase), u = 1 - e;
-      const x = u * u * path.x0 + 2 * u * e * path.cx + e * e * p.tx, y = u * u * path.y0 + 2 * u * e * path.cy + e * e * p.ty;
-      heading = x - p.x;
-      p.stride += Math.hypot(x - p.x, y - p.y);
-      p.x = x; p.y = y;
-      walking = path.t < 1;
-      if (!walking) { p.path = null; p.x = p.tx; p.y = p.ty; }
-    }
-    const now = this.time.now, sitting = !walking && !!p.seat;
+    this.free_movement_controller(p, time);
+    const { walking, heading } = this.smooth_motion(p, delta);
+    const now = this.time.now, asleep = !walking && p.pose === 'sleep';
+    const sitting = !walking && !asleep && (!!p.seat || p.pose === 'sit');
     let frame = 0, facing = p.facing || 1;
     if (walking) {
       frame = [3, 1, 3, 0, 4, 2, 4, 0][Math.floor(p.stride / 9) % 8];
@@ -584,20 +667,33 @@ class TownScene extends Phaser.Scene {
       const nodding = (time + p.phase * 700) % 1900 < 260;
       frame = sitting ? (nodding ? 9 : 12) : (nodding ? 7 : 11);
     } else {
-      facing = 1;
+      facing = p.neighbour && !asleep ? (p.neighbour.x < p.x ? -1 : 1) : 1;
       if (sitting) frame = 5;
     }
     p.facing = facing;
+    // Idle, everyone on their own clock: breathing, shifting weight, looking about.
+    const idle = !walking && !asleep, clock = time + p.phase * 1000;
+    const shift = idle && !sitting ? Math.sin(clock / 2100 + p.phase * 3) : 0;
+    if (idle && !sitting && frame === 0 && clock % (6500 + p.phase * 600) < 1100) frame = 11; // turns their head
     const bob = walking ? Math.abs(Math.sin(p.stride / 18 * Math.PI)) * 2.5 : 0;
-    const breath = walking ? 1 : 1 + Math.sin(time / 650 + p.phase) * 0.014;
-    p.sprite.setTexture(p.textures(frame));
-    p.sprite.setPosition(p.x, p.y - bob).setScale(facing * p.scale, p.scale * breath)
-      .setAngle(walking ? Math.sin(p.stride / 18 * Math.PI) * 1.6 : 0).setDepth(sitting ? p.seat.depth : DEPTH.world + p.y);
+    const breath = walking ? 1 : 1 + Math.sin(time / 650 + p.phase) * 0.018;
+    if (now > p.nextBlink + 140) p.nextBlink = now + 2500 + Math.random() * 4000;
+    // Eyes go to whoever is speaking, and now and then to a neighbour.
+    const other = now < p.listenUntil || now < p.talkUntil ? p.partner : clock % 5200 < 900 ? p.neighbour : null;
+    const gaze = other ? Math.sign(Math.round((other.x - p.x) / 8)) * facing : 0;
+    const talking = now < p.talkUntil && !walking;
+    p.sprite.setTexture(p.textures(frame, {
+      mood: p.mood, blink: asleep || now >= p.nextBlink, talk: talking && Math.floor(clock / 170) % 3 > 0, gaze,
+    }));
+    p.sprite.setPosition(p.x + shift * 1.4, p.y - bob).setScale(facing * p.scale, p.scale * breath)
+      .setAngle(walking ? Math.sin(p.stride / 18 * Math.PI) * 1.6 : shift * 0.9).setDepth(sitting && p.seat ? p.seat.depth : DEPTH.world + p.y);
+    if (asleep) p.sprite.setAngle(-90).setPosition(p.x + 40, p.y - 14); // lying down
+    p.shadow.setVisible(!asleep);
     p.shadow.setPosition(p.x, p.y);
     p.ring.setPosition(p.x, p.y);
     const plate = Phaser.Math.Clamp(0.45 / currentZoom, 0.5, 1); // readable zoomed out
     p.plate.setScale(plate).setPosition(p.x, p.y + 3 + p.row * 31 * plate);
-    if (p.bubble) p.bubble.setPosition(p.x, p.y - 86);
+    if (p.bubble) p.bubble.setPosition(p.x, p.y - 100);
   }
 
   /** A line of speech, or with post set, something from the town's social feed. */
@@ -613,7 +709,7 @@ class TownScene extends Phaser.Scene {
     const fill = post ? 0xe4f1fb : 0xfffaf0;
     bg.fillStyle(fill, 0.95); bg.fillRoundedRect(-w / 2, -h - 8, w, h, 12);
     if (post) { bg.fillCircle(-4, -4, 4); bg.fillCircle(1, 3, 2.5); } else bg.fillTriangle(-6, -9, 6, -9, 0, 1);
-    const bubble = p.bubble = this.add.container(p.x, p.y - 86, [bg, txt]).setDepth(DEPTH.bubble);
+    const bubble = p.bubble = this.add.container(p.x, p.y - 100, [bg, txt]).setDepth(DEPTH.bubble);
     this.tweens.add({ targets: bubble, alpha: 0, delay: 4500, duration: 1500, onComplete: () => { bubble.destroy(); if (p.bubble === bubble) p.bubble = null; } });
     if (!post) this.converse(p);
   }
@@ -758,13 +854,17 @@ class TownScene extends Phaser.Scene {
     }
   }
 
-  /** A roof or wall standing in front of someone turns translucent so they are not lost. */
+  /** The roof lifts away while anyone is inside, or for every building in cutaway view. */
   fadeRooflines(delta) {
     for (const b of Object.values(this.buildings)) {
       if (!b.image || b.flat) continue;
-      const hiding = Object.values(this.people).some(p => Math.abs(p.x - b.x) < b.w / 2 - 6 && p.y < b.y - 14 && p.y > b.y - b.h + 24);
-      const alpha = Phaser.Math.Linear(b.image.alpha, hiding ? 0.55 : 1, Math.min(1, delta / 180));
+      const people = Object.values(this.people);
+      const open = b.enclosed && (cutaway || people.some(p => underRoof(p.x, p.y, b.s)));
+      const hiding = people.some(p => Math.abs(p.x - b.x) < b.w / 2 - 6 && p.y < b.y - 14 && p.y > b.y - b.h + 24);
+      const alpha = Phaser.Math.Linear(b.image.alpha, open ? 0 : hiding ? 0.55 : 1, Math.min(1, delta / 260));
       b.image.setAlpha(alpha);
+      for (const puff of b.smoke || []) puff.setVisible(alpha > 0.5);
+      if (b.glow) b.glow.setVisible(alpha > 0.5);
       if (b.lit) b.lit.setAlpha((this.dusk || 0) * alpha);
     }
   }
@@ -944,11 +1044,27 @@ const weather = (() => {
 })();
 
 // ============================================================
-// BIRDSONG (synthesised; silent until the button is clicked)
+// SOUND (all synthesised; silent until the button is clicked)
+// Birds in the morning, rain and wind with the weather, and a soft hum in quiet places.
 // ============================================================
+/** Spots where someone might hum: benches, gardens and porches. */
+const HUMMING = ['bench', 'garden', 'porch', 'window_seat'];
+/** 0..1, how close the middle of the screen is to a quiet spot with someone resting by it. */
+function hushNearby() {
+  if (!gameScene) return 0;
+  const centre = gameScene.cameras.main.midPoint;
+  const resting = Object.values(gameScene.people).filter(p => !p.path && !p.pet);
+  const spots = [
+    ...(town().amenities || []).filter(a => HUMMING.some(k => a.key.includes(k))).map(a => tilePx(a.x, a.y)),
+    ...(town().structures || []).filter(s => HUMMING.includes(s.kind)).map(s => ({ x: s.x * TILE, y: s.y * TILE })),
+  ].filter(spot => resting.some(p => Math.hypot(p.x - spot.x, p.y - spot.y) < 4 * TILE));
+  const nearest = Math.min(Infinity, ...spots.map(s => Math.hypot(s.x - centre.x, s.y - centre.y)));
+  return Math.max(0, 1 - nearest / (14 * TILE));
+}
+
 const birdsong = (() => {
   const button = document.getElementById('birdsong');
-  let audio = null, on = false, hour = 6, timer = null;
+  let audio = null, on = false, hour = 6, timer = null, air = null, humAt = 0;
   const morning = () => hour >= 5 && hour < 10.5;
   function chirp() {
     const start = audio.currentTime + 0.05, base = 2400 + Math.random() * 1600;
@@ -963,13 +1079,54 @@ const birdsong = (() => {
       osc.start(at); osc.stop(at + 0.12);
     }
   }
+  /** Looped noise through two filters: one for rain's hiss, one for the wind. */
+  function weatherBeds() {
+    const buffer = audio.createBuffer(1, audio.sampleRate * 2, audio.sampleRate), data = buffer.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    const bed = (type, frequency, q) => {
+      const source = audio.createBufferSource(), filter = audio.createBiquadFilter(), gain = audio.createGain();
+      source.buffer = buffer; source.loop = true;
+      filter.type = type; filter.frequency.value = frequency; filter.Q.value = q;
+      gain.gain.value = 0;
+      source.connect(filter).connect(gain).connect(audio.destination);
+      source.start();
+      return { filter, gain };
+    };
+    return { rain: bed('highpass', 2500, 0.3), wind: bed('bandpass', 350, 1.4) };
+  }
+  function weather() {
+    const now = (town().resources || {}).weather, t = audio.currentTime;
+    air = air || weatherBeds();
+    air.rain.gain.gain.setTargetAtTime(now === 'storm' ? 0.03 : now === 'rain' ? 0.018 : 0, t, 1.5);
+    const gust = ['wind', 'storm', 'snow'].includes(now) ? 0.02 + Math.random() * 0.03 : 0.004;
+    air.wind.gain.gain.setTargetAtTime(gust, t, 1.2);
+    air.wind.filter.frequency.setTargetAtTime(250 + Math.random() * 300, t, 1.5);
+  }
+  /** A few slow notes a third or fifth apart, no words and no voice model. */
+  function hum(loudness) {
+    const root = [196, 220, 246.9][Math.floor(Math.random() * 3)];
+    let at = audio.currentTime + 0.1;
+    for (const interval of [1, 1.25, 1.5, 1.25, 1].slice(0, 3 + Math.floor(Math.random() * 3))) {
+      const osc = audio.createOscillator(), gain = audio.createGain();
+      osc.type = 'triangle'; osc.frequency.value = root * interval;
+      gain.gain.setValueAtTime(0.0001, at);
+      gain.gain.exponentialRampToValueAtTime(0.0001 + 0.02 * loudness, at + 0.25);
+      gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.9);
+      osc.connect(gain).connect(audio.destination);
+      osc.start(at); osc.stop(at + 0.95);
+      at += 0.7;
+    }
+  }
   function loop() {
     if (!on) return;
+    weather();
+    const hush = hushNearby();
+    if (hush > 0.1 && Date.now() > humAt) { hum(hush); humAt = Date.now() + 8000 + Math.random() * 9000; }
     if (morning()) chirp();
     timer = setTimeout(loop, 700 + Math.random() * 2600);
   }
   function label() {
-    button.textContent = !on ? 'Birdsong off' : morning() ? 'Birdsong on' : 'Birdsong on (mornings)';
+    button.textContent = on ? 'Sound on' : 'Sound off';
     button.setAttribute('aria-pressed', on);
   }
   button.addEventListener('click', () => {
@@ -1034,6 +1191,14 @@ function updateZoomLabel() { document.getElementById('zoom-label').textContent =
 document.getElementById('zoom-in').addEventListener('click', () => setZoom(currentZoom + 0.2));
 document.getElementById('zoom-out').addEventListener('click', () => setZoom(currentZoom - 0.2));
 
+const roofs = document.getElementById('cutaway');
+roofs.setAttribute('aria-pressed', cutaway);
+roofs.addEventListener('click', () => {
+  cutaway = !cutaway;
+  localStorage.setItem('cutaway-roofs', cutaway ? '1' : '0');
+  roofs.setAttribute('aria-pressed', cutaway);
+});
+
 // ============================================================
 // WEBSOCKET + SIDEBAR
 // ============================================================
@@ -1059,6 +1224,7 @@ function connectWS() {
     gameScene.syncWildlife();
     gameScene.syncAmenities();
     gameScene.syncPeople();
+    gameScene.syncRogue();
     gameScene.applyLight();
     if (!gameScene.fetchedPosts) gameScene.fetchPosts();
     updateHeader();
@@ -1105,7 +1271,9 @@ function updateAgentList() {
     const portrait = document.createElement('canvas');
     portrait.width = 56; portrait.height = 56;
     portrait.className = 'agent-portrait';
-    portrait.getContext('2d').drawImage(portraitOf(a), 6 * TownArt.RES, 0, 84 * TownArt.RES, 84 * TownArt.RES, 0, 0, 56, 56);
+    // head and shoulders: pets fill their canvas, people's heads sit high in a taller one
+    const [sx, sy, side] = citizen(a.id)?.pet ? [6, 0, 84] : [27, 17, 42];
+    portrait.getContext('2d').drawImage(portraitOf(a), sx * TownArt.RES, sy * TownArt.RES, side * TownArt.RES, side * TownArt.RES, 0, 0, 56, 56);
 
     const info = document.createElement('div');
     info.className = 'agent-info';
@@ -1405,7 +1573,8 @@ function updateAgentDetail() {
   document.getElementById('detail-zone').textContent = [agent.zone, c && c.origin_town ? `from ${c.origin_town}` : '', pill].filter(Boolean).join(' · ');
   const portrait = document.getElementById('detail-portrait').getContext('2d');
   portrait.clearRect(0, 0, 96, 124);
-  portrait.drawImage(portraitOf(agent), 0, 0, 96, 124);
+  const full = portraitOf(agent), width = full.width * 124 / full.height;
+  portrait.drawImage(full, (96 - width) / 2, 0, width, 124);
 
   const status = c && !dossier ? `<section>${muted(dossierError || 'Loading record…')}</section>` : '';
   document.getElementById('detail-body').innerHTML = status + TABS[drawerTab](agent, c);

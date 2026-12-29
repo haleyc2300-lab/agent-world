@@ -36,6 +36,8 @@ class TownResources(models.Model):
     hygiene = models.IntegerField(null=True, blank=True, default=60)
     fire_safety = models.IntegerField(null=True, blank=True, default=60)
     utilities = models.IntegerField(null=True, blank=True, default=60)
+    # Running outbreak and rogue sightings. Nullable so SQLite adds it in place.
+    incidents_json = models.TextField(null=True, blank=True)
 
     class Meta:
         app_label = "world"
@@ -83,6 +85,21 @@ class CitizenLife(models.Model):
     voice_profile_json = models.TextField(null=True, blank=True)
     # False: arrived without opting in to vote. Null: born here, or from before opt-in.
     vote_opt_in = models.BooleanField(null=True, blank=True)
+    # Survival and drives, 0-100. Nullable so SQLite adds them in place.
+    hunger = models.IntegerField(null=True, blank=True)
+    loneliness = models.IntegerField(null=True, blank=True)
+    injury = models.CharField(max_length=60, null=True, blank=True)
+    washed_tick = models.IntegerField(null=True, blank=True)
+    # The town tick during which the resident set their own focus_goal.
+    own_goal_tick = models.IntegerField(null=True, blank=True)
+    # The care ladder for someone who has stopped acting (world/care.py).
+    consecutive_frozen_ticks = models.IntegerField(null=True, blank=True)
+    acted_tick = models.IntegerField(null=True, blank=True)
+    care_status = models.CharField(max_length=20, null=True, blank=True)
+    hold_until_tick = models.IntegerField(null=True, blank=True)
+    care_plan_json = models.TextField(null=True, blank=True)  # private
+    # Learned lean towards each activity (world/cognition.py). Private.
+    action_weights_json = models.TextField(null=True, blank=True)
 
     class Meta:
         app_label = "world"
@@ -197,6 +214,11 @@ class Structure(models.Model):
     progress_pct = models.IntegerField(default=0)
     status = _text(20, default="planned")
     condition_pct = models.IntegerField(default=100)
+    # "indoor" or "outdoor", what the room is for, and fittings asked for by residents.
+    # Nullable so SQLite adds them in place; null means "work it out from the kind".
+    placement = models.CharField(max_length=8, null=True, blank=True)
+    room_kind = models.CharField(max_length=20, null=True, blank=True)
+    fittings_json = models.TextField(null=True, blank=True)
     created_tick = models.IntegerField(default=0)
 
     class Meta:

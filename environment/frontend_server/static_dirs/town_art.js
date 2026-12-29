@@ -318,6 +318,9 @@ const TownArt = (() => {
     bridge: { wall: '#a8784c', roof: '#8a5f3b', w: 224, h: 112 },
     garden: { wall: '#8a6a47', roof: '#6f9c52', w: 224, h: 152 },
     monument: { wall: '#cfd0cc', roof: '#a9aaa6', w: 112, h: 176 },
+    porch: { wall: '#b98758', roof: '#7a5236', w: 176, h: 112 },
+    bench: { wall: '#a8784c', roof: '#7a5236', w: 112, h: 72 },
+    field: { wall: '#8cbf5a', roof: '#6f9c52', w: 224, h: 128 },
   };
   const LABEL = { house: '', grocery: 'GROCERY', shop: 'SHOP', school: 'SCHOOL', library: 'LIBRARY', clinic: 'CLINIC', workshop: 'WORKSHOP', hall_extension: 'HALL' };
   const HOUSE_ROOFS = ['#b4553d', '#8c6a9a', '#4f7896', '#a8743c', '#5e8a63', '#a14b5c'];
@@ -331,7 +334,7 @@ const TownArt = (() => {
     return { w, h, side, rise: Math.round(side * 0.6), x0, x1, base, wallTop: Math.round(h * 0.47), ridge: 28, door: Math.round((x0 + x1) / 2) };
   }
 
-  const FLAT = ['bridge', 'garden', 'monument', 'market_stall'];
+  const FLAT = ['bridge', 'garden', 'monument', 'market_stall', 'porch', 'bench', 'field'];
 
   /** Window rectangles, shared by the building and its lit-window layer. */
   function windows(kind) {
@@ -455,6 +458,19 @@ const TownArt = (() => {
           blob(ctx, x + 2, 43 + row * 26, 3, 3, ['#f7b9cc', '#ffe27a', '#e9704f', '#ffffff'][Math.floor(random() * 4)]);
         }
       }
+    } else if (s.kind === 'porch') {
+      box(ctx, 8, h - 34, w - 16, 28, 4, st.wall, '#6e4a2e');
+      for (let x = 24; x < w - 10; x += 18) line(ctx, [[x, h - 32], [x, h - 8]], '#8a5f3b', 1.5);
+      for (const x of [14, w - 22]) box(ctx, x, 24, 8, h - 52, 2, '#e9ddc4');
+      poly(ctx, [[2, 30], [24, 8], [w - 24, 8], [w - 2, 30]], st.roof);
+      chair(ctx, 52, h - 22, '#c8955a'); chair(ctx, w - 52, h - 22, '#c8955a');
+    } else if (s.kind === 'bench') {
+      bench(ctx, w / 2, h - 16, w - 30, st.wall);
+    } else if (s.kind === 'field') {
+      box(ctx, 4, 12, w - 8, h - 18, 30, st.wall, st.roof);
+      line(ctx, [[w / 2, 16], [w / 2, h - 10]], '#f4f7e8', 2);
+      ctx.strokeStyle = '#f4f7e8'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(w / 2, h / 2 + 3, 22, 0, Math.PI * 2); ctx.stroke();
+      for (const x of [14, w - 20]) box(ctx, x, h / 2 - 20, 6, 42, 2, '#ffffff', '#8a8a8a');
     } else if (s.kind === 'monument') {
       blob(ctx, w / 2, h - 18, 48, 14, '#8f908c');
       box(ctx, 22, h - 52, w - 44, 36, 6, st.roof);
@@ -566,7 +582,7 @@ const TownArt = (() => {
       box(ctx, f.door - tw / 2, y, tw, 20, 5, '#5b3d29', '#c8955a');
       ctx.fillStyle = '#ffe9b8'; ctx.textAlign = 'center'; ctx.fillText(label, f.door, y + 15);
     }
-    if (!['bridge', 'garden'].includes(s.kind)) sunlight(ctx, w, h);
+    if (!['bridge', 'garden', 'field'].includes(s.kind)) sunlight(ctx, w, h);
     return c;
   }
 
@@ -925,6 +941,116 @@ const TownArt = (() => {
     return c;
   }
 
+  // ---------- inside the buildings ----------
+  /** How each thing on a floor plan is drawn, centred on x with its foot at y. */
+  const FURNITURE = {
+    stove(ctx, x, y) {
+      box(ctx, x - 15, y - 34, 30, 34, 4, '#3b3b40', '#222');
+      for (const dx of [-7, 7]) { blob(ctx, x + dx, y - 30, 5, 3, '#77777d'); blob(ctx, x + dx, y - 30, 2.5, 1.5, '#ff8a3c'); }
+      box(ctx, x - 9, y - 18, 18, 11, 2, '#f08a3a'); box(ctx, x - 3, y - 52, 6, 19, 1, '#55555c');
+    },
+    counter(ctx, x, y) {
+      box(ctx, x - 16, y - 24, 32, 24, 2, '#9c6f45', '#5b3d29'); box(ctx, x - 17, y - 30, 34, 8, 2, '#e9e2d0', '#8a7f6c');
+      blob(ctx, x - 6, y - 31, 5, 3, '#d9843a'); box(ctx, x + 3, y - 37, 7, 8, 2, '#5d8fb0');
+    },
+    bed(ctx, x, y) { bedding(ctx, x, y, '#b9564a', '#8a5f3b'); },
+    clinic_bed(ctx, x, y) {
+      bedding(ctx, x, y, '#8fc3d4', '#c9cdd1');
+      box(ctx, x + 6, y - 62, 3, 20, 1, '#9aa0a6'); box(ctx, x + 3, y - 66, 9, 8, 2, '#d5483f');
+    },
+    table(ctx, x, y) {
+      for (const dx of [-25, 25]) { box(ctx, x + dx - 7, y - 14, 14, 9, 3, '#7a5236'); box(ctx, x + dx - 5, y - 6, 3, 6, 1, '#5b3d29'); box(ctx, x + dx + 2, y - 6, 3, 6, 1, '#5b3d29'); }
+      box(ctx, x - 3, y - 14, 6, 14, 1, '#6e4a2e'); blob(ctx, x, y - 17, 19, 10, '#b07d45'); blob(ctx, x, y - 19, 17, 8, '#c8955a');
+      mug(ctx, x - 7, y - 21, '#d5483f'); mug(ctx, x + 8, y - 19, '#4f7cac');
+    },
+    desk(ctx, x, y) {
+      box(ctx, x - 16, y - 20, 32, 10, 2, '#b98758', '#6e4a2e'); for (const dx of [-14, 11]) box(ctx, x + dx, y - 10, 3, 10, 1, '#6e4a2e');
+      box(ctx, x - 7, y - 23, 14, 6, 1, '#fff8ea', '#9a8f7a');
+    },
+    library_shelf(ctx, x, y) {
+      box(ctx, x - 15, y - 54, 30, 54, 2, '#6e4a2e', '#3f2a1c');
+      const spines = ['#c65f54', '#4f7cac', '#5b8a5a', '#d9a93a', '#8c6a9a'];
+      for (let row = 0; row < 3; row++) for (let i = 0; i < 6; i++) box(ctx, x - 12 + i * 4, y - 50 + row * 17 + (i % 3), 3.4, 13 - (i % 3), 0.5, spines[(row * 2 + i) % 5]);
+    },
+    window_seat(ctx, x, y) {
+      box(ctx, x - 18, y - 58, 36, 30, 3, '#f4ead4'); box(ctx, x - 14, y - 54, 28, 22, 2, '#a9d4e6');
+      line(ctx, [[x, y - 54], [x, y - 32]], '#6e4a2e', 2);
+      box(ctx, x - 19, y - 18, 38, 18, 3, '#8a5f3b'); box(ctx, x - 17, y - 24, 34, 10, 5, '#b06a8c'); blob(ctx, x - 9, y - 26, 7, 5, '#e8c24a');
+    },
+    shower(ctx, x, y) {
+      box(ctx, x - 15, y - 12, 30, 12, 3, '#d5e6ea', '#7fa0aa');
+      box(ctx, x + 10, y - 58, 3, 48, 1, '#8d969c'); box(ctx, x - 1, y - 58, 12, 4, 1, '#8d969c'); blob(ctx, x - 2, y - 53, 6, 3, '#8d969c');
+      for (let i = 0; i < 6; i++) line(ctx, [[x - 7 + i * 2.4, y - 48 + (i % 2) * 4], [x - 9 + i * 2.6, y - 36 + (i % 3) * 4]], '#7ec4e8', 1.5);
+      box(ctx, x - 16, y - 50, 8, 40, 3, 'rgba(120,180,200,0.45)');
+    },
+    basin(ctx, x, y) {
+      box(ctx, x - 4, y - 18, 8, 18, 2, '#c9cdd1'); blob(ctx, x, y - 21, 13, 7, '#f4f6f7'); blob(ctx, x, y - 22, 9, 4, '#8fd0ee');
+      box(ctx, x - 2, y - 33, 4, 8, 1, '#8d969c');
+    },
+    workshop_bench(ctx, x, y) {
+      box(ctx, x - 26, y - 25, 52, 9, 2, '#c8955a', '#6e4a2e'); for (const dx of [-23, 19]) box(ctx, x + dx, y - 16, 5, 16, 1, '#6e4a2e');
+      box(ctx, x - 17, y - 33, 4, 10, 1, '#6e4a2e'); box(ctx, x - 22, y - 36, 14, 6, 1, '#6b7078');
+      line(ctx, [[x + 2, y - 29], [x + 20, y - 29]], '#8d969c', 3); box(ctx, x - 24, y - 52, 48, 4, 1, '#8a5f3b');
+    },
+    goods(ctx, x, y) {
+      box(ctx, x - 15, y - 38, 30, 38, 2, '#9c6f45', '#5b3d29');
+      const things = ['#e9704f', '#8cbf5a', '#e8c24a', '#d9a27c'];
+      for (let row = 0; row < 2; row++) for (let i = 0; i < 4; i++) blob(ctx, x - 10 + i * 7, y - 28 + row * 18, 3.6, 4.4, things[(i + row) % 4]);
+      line(ctx, [[x - 15, y - 22], [x + 15, y - 22]], '#5b3d29', 2);
+    },
+  };
+
+  function bedding(ctx, x, y, cover, wood) {
+    box(ctx, x - 15, y - 48, 30, 48, 4, wood, shade(wood, -0.3)); box(ctx, x - 12, y - 44, 24, 42, 4, '#f7f2e6');
+    box(ctx, x - 9, y - 41, 18, 10, 4, '#ffffff', '#d8d2c4'); box(ctx, x - 12, y - 28, 24, 26, 3, cover);
+    line(ctx, [[x - 12, y - 22], [x + 12, y - 22]], shade(cover, 0.3), 3);
+  }
+
+  /** The floor plan under the roof: walls cut low at the front, furniture where the server says. */
+  function interior(s) {
+    const { w, h } = size(s.kind);
+    const c = canvas(w, h), ctx = c.getContext('2d');
+    const top = h - 128, random = rng('floor' + s.structure_id);
+    const tiled = ['clinic', 'grocery'].includes(s.kind);
+    const wall = (STYLE[s.kind] || STYLE.house).wall;
+    box(ctx, 2, top - 40, w - 4, h - top + 38, 6, '#5b4636');
+    // back wall, with two windows
+    box(ctx, 8, top - 34, w - 16, 40, 2, shade(wall, -0.08));
+    for (const x of [w * 0.2, w * 0.72]) { box(ctx, x, top - 27, 28, 20, 2, '#f4ead4'); box(ctx, x + 3, top - 24, 22, 14, 1, '#a9d4e6'); }
+    // floor
+    ctx.fillStyle = tiled ? '#dfe4e2' : '#c99b6a'; ctx.fillRect(8, top + 4, w - 16, h - top - 8);
+    if (tiled) {
+      for (let y = top + 4; y < h - 4; y += 20) for (let x = 8; x < w - 8; x += 20) if ((((x - 8) / 20) + ((y - top - 4) / 20)) % 2) { ctx.fillStyle = '#c3cfce'; ctx.fillRect(x, y, Math.min(20, w - 8 - x), Math.min(20, h - 4 - y)); }
+    } else {
+      for (let y = top + 4; y < h - 4; y += 12) {
+        line(ctx, [[8, y], [w - 8, y]], 'rgba(90,55,30,0.35)', 1);
+        for (let x = 8 + random() * 40; x < w - 8; x += 48) line(ctx, [[x, y], [x, y + 12]], 'rgba(90,55,30,0.3)', 1);
+      }
+    }
+    ctx.fillStyle = 'rgba(30,18,10,0.18)'; ctx.fillRect(8, top + 4, w - 16, 8);
+    if (['house', 'library', 'shop'].includes(s.kind)) box(ctx, w / 2 - 44, h - 62, 88, 40, 18, s.kind === 'shop' ? 'rgba(63,127,138,0.45)' : 'rgba(150,70,70,0.4)');
+    // far things first, so nearer ones stand in front
+    for (const f of [...(s.interior || [])].sort((a, b) => a.dy - b.dy)) {
+      const draw = FURNITURE[f.item];
+      if (draw) draw(ctx, w / 2 + f.dx * TILE + TILE / 2, Math.min(h - 6, h + f.dy * TILE + TILE - 2));
+    }
+    // front wall, cut low, with the doorway open
+    const door = w / 2;
+    for (const [a, b] of [[2, door - 22], [door + 22, w - 2]]) box(ctx, a, h - 9, b - a, 9, 2, '#8a6a4f', '#4a3524');
+    return c;
+  }
+
+  /** Someone from outside, hooded, seen about the town. */
+  function rogue() {
+    const c = canvas(44, 66), ctx = c.getContext('2d');
+    blob(ctx, 22, 62, 16, 4, 'rgba(20,20,20,0.3)');
+    poly(ctx, [[8, 62], [14, 26], [30, 26], [36, 62]], '#3a3640');
+    blob(ctx, 22, 20, 13, 14, '#2c2933'); blob(ctx, 22, 23, 7, 8, '#1b191f');
+    blob(ctx, 19, 22, 1.6, 1.6, '#ffd35c'); blob(ctx, 25, 22, 1.6, 1.6, '#ffd35c');
+    box(ctx, 4, 36, 12, 14, 5, '#8a6a47', '#4a3524');
+    return c;
+  }
+
   // ---------- people and pets ----------
   const SKIN = ['#f3cfae', '#e5b48c', '#c98f62', '#a86f45', '#7a4a2b'];
   const HAIR = ['#2b2422', '#6b4128', '#8c3b2a', '#e3c172', '#a8a5a0'];
@@ -961,9 +1087,11 @@ const TownArt = (() => {
     ctx.stroke();
   }
 
-  function person(look, frame) {
-    const c = canvas(96 * RES, 124 * RES), ctx = c.getContext('2d');
+  /** face: { mood: 'neutral'|'frown'|'smile'|'tired', talk, blink, gaze: -1|0|1 } */
+  function person(look, frame, face = {}) {
+    const c = canvas(96 * RES, 140 * RES), ctx = c.getContext('2d');
     ctx.scale(RES, RES);
+    ctx.translate(0, 16); // headroom for hats over the taller figure
     const minor = !!look.minor;
     const skin = color(look.skin_tone, '#d9a06f'), hair = color(look.hair_color, '#5a3a28');
     const eyes = color(look.eye_color, '#4a3426');
@@ -999,11 +1127,17 @@ const TownArt = (() => {
     const tall = has(look.height, /tall/) ? 1 : has(look.height, /short|small|petite/) ? 0.9 : 0.95;
     ctx.translate(0, 120 * (1 - tall)); ctx.scale(1, tall);
 
-    const headX = cx + (slouch ? 2 : 0) + (pose.turn ? 3 : 0), headDy = (slouch ? 3 : upright ? -1 : 0) + (pose.nod ? 4 : 0);
-    const gaze = pose.turn ? 1.6 : 0;
+    const headX = cx + (slouch ? 2 : 0) + (pose.turn ? 3 : 0), headDy = (slouch ? 2 : upright ? -0.5 : 0) + (pose.nod ? 2 : 0);
+    const gaze = pose.turn ? 1.6 : (face.gaze || 0) * 1.8;
+    // Proportions: about 5.5 heads tall when grown, 4.2 while young.
+    const longer = minor ? 18 : 30, stretch = minor ? 1.1 : 1.2, headScale = minor ? 0.56 : 0.48;
+    const hipY = 92 - longer;
+    const chin = 92 - 37 * stretch - longer + drop + headDy;
+    /** Draw in the head's own 48px coordinates (chin at y 63), shrunk onto the neck. */
+    const onNeck = () => { ctx.translate(headX, chin); ctx.scale(headScale, headScale); ctx.translate(-cx, -63); };
 
     // hair behind the body
-    ctx.save(); ctx.translate(headX - cx, headDy + drop);
+    ctx.save(); onNeck();
     if (has(style, /long|waves|loc/)) box(ctx, cx - 28, 24, 56, 58, 22, shade(hair, -0.15));
     if (has(style, /pony/)) blob(ctx, cx + 28, 50, 10, 24, shade(hair, -0.15), -0.35);
     if (has(style, /braid/)) for (const d of [-1, 1]) for (let i = 0; i < 5; i++) blob(ctx, cx + d * (25 + i), 44 + i * 9, 7, 6, shade(hair, i % 2 ? -0.2 : 0));
@@ -1020,11 +1154,12 @@ const TownArt = (() => {
     }
     if (!pose.sit) [-1, 1].forEach((d, i) => {
       const lift = i ? liftR : liftL, x = cx + d * 9;
-      box(ctx, x - 6, 92, 12, 22 - lift, 5, barelegs ? shade(skin, -0.06) : trousers);
-      if (!barelegs) line(ctx, [[x - 2, 96], [x - 2, 110 - lift]], shade(trousers, 0.18), 1.5);
+      box(ctx, x - 6, hipY, 12, 114 - hipY - lift, 5, barelegs ? shade(skin, -0.06) : trousers);
+      if (!barelegs) line(ctx, [[x - 2, hipY + 4], [x - 2, 110 - lift]], shade(trousers, 0.18), 1.5);
+      else blob(ctx, x, (hipY + 114 - lift) / 2, 4, 2.5, shade(skin, -0.14)); // knee
       if (!minor && has(outfit, /fishnet|stocking/)) {
-        for (let y = 96; y < 112 - lift; y += 4) line(ctx, [[x - 5, y], [x + 5, y + 4]], '#1f1a17aa', 0.8);
-        for (let y = 96; y < 112 - lift; y += 4) line(ctx, [[x + 5, y], [x - 5, y + 4]], '#1f1a17aa', 0.8);
+        for (let y = hipY + 4; y < 112 - lift; y += 4) line(ctx, [[x - 5, y], [x + 5, y + 4]], '#1f1a17aa', 0.8);
+        for (let y = hipY + 4; y < 112 - lift; y += 4) line(ctx, [[x + 5, y], [x - 5, y + 4]], '#1f1a17aa', 0.8);
       }
       if (punk && !barelegs) line(ctx, [[x - 4, 104 - lift], [x + 3, 102 - lift]], '#d9d4cc', 1.5);
 
@@ -1043,8 +1178,9 @@ const TownArt = (() => {
         blob(ctx, x + 3 * d, 113 - lift, 3, 1.3, '#ffffff33');
       }
     });
-    ctx.translate(0, drop);
     if (look.garden_dirt) for (const d of [-1, 1]) { blob(ctx, cx + d * 9, 103, 5, 3.5, '#6b4a2acc'); blob(ctx, cx + d * 7, 108, 2, 2, '#6b4a2aaa'); }
+    // Everything above the hips rides on the longer legs, the torso drawn a little longer too.
+    ctx.save(); ctx.translate(0, drop - longer + 92); ctx.scale(1, stretch); ctx.translate(0, -92);
 
     // arms, swinging opposite to the legs
     const sleeve = shade(cloth, -0.12);
@@ -1153,26 +1289,39 @@ const TownArt = (() => {
       for (const dx of [-3, 0, 3]) line(ctx, [[a.hx + dx, a.hy - 3], [a.hx + dx * 1.5 + 2, a.hy - 9]], skin, 2.5);
     }
 
-    // head
-    ctx.save(); ctx.translate(headX - cx, headDy);
+    ctx.restore();
+
+    // neck, then head
+    box(ctx, headX - 4.5, chin - 4, 9, 4 + 8 * stretch, 3, shade(skin, -0.1));
+    ctx.save(); onNeck();
     blob(ctx, cx - 24, 42, 5, 7, shade(skin, -0.08)); blob(ctx, cx + 24, 42, 5, 7, shade(skin, -0.08));
     blob(ctx, cx, 39, 24, 24, shade(skin, -0.08));
     blob(ctx, cx - 1.5, 38, 22.5, 23, skin);
     const liner = words(look.eyeliner), makeup = minor ? '' : words(look.makeup);
     for (const d of [-1, 1]) {
       if (has(makeup, /shadow|smoky|goth|glitter/)) blob(ctx, cx + d * 9, 39, 7, 5, has(makeup, /smoky|goth|black/) ? '#2b242299' : '#8a5ea799');
-      blob(ctx, cx + d * 9, 42, 4.2, 5, '#fff'); blob(ctx, cx + d * 9 + gaze, 43, 3, 3.8, eyes);
-      blob(ctx, cx + d * 9 + gaze, 43.5, 1.4, 1.8, '#1f1a17');
-      blob(ctx, cx + d * 9 + 1, 41, 1.1, 1.1, '#fff'); blob(ctx, cx + d * 15, 50, 4.5, 2.8, 'rgba(222,104,92,0.32)');
-      line(ctx, [[cx + d * 5, 34], [cx + d * 13, 33.5]], shade(hair, -0.2), 1.6);
+      if (face.blink) line(ctx, [[cx + d * 5, 43], [cx + d * 9, 45], [cx + d * 13, 43]], '#2a1f19', 2.4);
+      else {
+        blob(ctx, cx + d * 9, 42, 4.4, 5, '#fff'); blob(ctx, cx + d * 9 + gaze, 43, 3.2, 3.8, eyes);
+        blob(ctx, cx + d * 9 + gaze, 43.5, 1.6, 1.9, '#1f1a17');
+        blob(ctx, cx + d * 9 + 1 + gaze, 41, 1.1, 1.1, '#fff');
+        if (face.mood === 'tired') { box(ctx, cx + d * 9 - 5, 36, 10, 6.5, 2, skin); line(ctx, [[cx + d * 4.5, 42.5], [cx + d * 13.5, 42.5]], shade(skin, -0.35), 1.6); }
+      }
+      blob(ctx, cx + d * 15, 50, 4.5, 2.8, 'rgba(222,104,92,0.28)');
+      // brows: level at rest, drawn down in the middle when troubled, lifted when warm
+      const [inner, outer] = face.mood === 'frown' ? [37, 32] : face.mood === 'smile' ? [33, 33] : face.mood === 'tired' ? [34, 35.5] : [34, 34];
+      line(ctx, [[cx + d * 4.5, inner], [cx + d * 13.5, outer]], shade(hair, -0.3), face.mood === 'frown' ? 3 : 2.2);
       if (!minor && (liner || has(makeup, /liner|goth/))) {
         line(ctx, [[cx + d * 5, 39], [cx + d * 9, 36.8], [cx + d * 13.5, 39], [cx + d * (has(liner, /wing|cat|heavy|bold/) ? 18 : 15), 37]],
           color(liner, '#141114'), has(liner, /heavy|thick|bold/) ? 2.6 : 1.7);
       }
     }
     line(ctx, [[cx - 0.5, 46], [cx - 1.5, 49], [cx + 0.5, 49.5]], shade(skin, -0.25), 1);
-    if (has(makeup, /lip|goth/)) blob(ctx, cx, 54, 5.5, 2.6, color(makeup.replace(/eye\w*/g, ''), goth || has(makeup, /goth/) ? '#2b2422' : '#a8324a'));
-    else { ctx.strokeStyle = shade(skin, -0.5); ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(cx, 49, 6, 0.2 * Math.PI, 0.8 * Math.PI); ctx.stroke(); }
+    const lips = has(makeup, /lip|goth/) ? color(makeup.replace(/eye\w*/g, ''), goth || has(makeup, /goth/) ? '#2b2422' : '#a8324a') : shade(skin, -0.5);
+    if (face.talk) { blob(ctx, cx, 55, 5, 4.6, lips); blob(ctx, cx, 55.5, 3.4, 3, '#4a1f1c'); }
+    else if (face.mood === 'smile') { ctx.strokeStyle = lips; ctx.lineWidth = 2.6; ctx.beginPath(); ctx.arc(cx, 49, 7, 0.2 * Math.PI, 0.8 * Math.PI); ctx.stroke(); }
+    else if (face.mood === 'frown') { ctx.strokeStyle = lips; ctx.lineWidth = 2.6; ctx.beginPath(); ctx.arc(cx, 60, 6.5, 1.22 * Math.PI, 1.78 * Math.PI); ctx.stroke(); }
+    else line(ctx, [[cx - 5, 55], [cx + 5, 55]], lips, 2.4);
     if (look.freckles && !has(look.freckles, /^(none|no)$/)) for (const d of [-1, 1]) for (const [x, y] of [[11, 49], [15, 48], [13, 52], [18, 51], [8, 50]]) blob(ctx, cx + d * x, y, 1.1, 1.1, shade(skin, -0.38));
     const scars = words(look.scars);
     if (scars) {
@@ -1290,7 +1439,7 @@ const TownArt = (() => {
   }
 
   /** A rounded nameplate with an optional status pill under the name (2x size). */
-  const PILLS = { YES: '#3f9b62', NO: '#c65348', ABSTAIN: '#8b8680', PET: '#c98a35', MINOR: '#4c7fb8' };
+  const PILLS = { YES: '#3f9b62', NO: '#c65348', ABSTAIN: '#8b8680', PET: '#c98a35', MINOR: '#4c7fb8', FEVER: '#c8403a', HURT: '#8d5a9e' };
   function nameplate(name, pill) {
     const probe = canvas(1, 1).getContext('2d');
     probe.font = 'bold 21px -apple-system, Segoe UI, sans-serif';
@@ -1308,5 +1457,5 @@ const TownArt = (() => {
     return c;
   }
 
-  return { TILE, WORLD_W, WORLD_H, POND, STREAM, PATHS, rng, canvas, color, box, blob, poly, terrain, tree, size, building, lit, glow, chimney, doorOffset, porchFront, prop, dapple, fleck, site, derivedLook, person, pet, animal, nameplate, softShadow, amenity, sunbeam, RES };
+  return { TILE, WORLD_W, WORLD_H, POND, STREAM, PATHS, rng, canvas, color, box, blob, poly, terrain, tree, size, building, lit, glow, chimney, doorOffset, porchFront, prop, dapple, fleck, site, interior, rogue, derivedLook, person, pet, animal, nameplate, softShadow, amenity, sunbeam, RES };
 })();

@@ -10,6 +10,7 @@ import threading
 import time
 
 from world.grid import Grid
+from world.living import HANDS_OFF_SECONDS, LivingLoop
 from world import inner
 from world.agents import _run_db, AgentRegistry, AgentState
 from world.events import EventQueue, WorldEvent
@@ -62,7 +63,10 @@ class WorldEngine:
         self._broadcast_callback = None
         self._action_timestamps: dict[str, list[float]] = {}
         self.npc_manager = None
+        self.living = LivingLoop(self.grid)
+        self.living_ids: set[str] = set()  # residents with alive=1
         self.town_view: dict | None = None  # last public town state, for viewers
+        self.last_tally = 0.0  # MCP actions after this count for the next town tick
 
     def initialize_npcs(self, count: int):
         """Spawn built-in NPC agents."""
@@ -92,6 +96,10 @@ class WorldEngine:
             if agent.status == "offline" or agent.is_npc:
                 continue
             elapsed = now - agent.last_seen
+            if agent.id in self.living_ids:  # alive residents are never away
+                if elapsed > 60:
+                    agent.status = "idle"
+                continue
             if elapsed > 300 and agent.status != "offline":
                 agent.status = "offline"
                 nearby = self.agents.get_nearby_agents(agent.id)
@@ -124,6 +132,9 @@ class WorldEngine:
         for agent in active_agents:
             prev = self._previous_nearby.get(agent.id, set())
             curr = current_nearby.get(agent.id, set())
+
+            if not self._listening(agent):
+                continue
 
             # New arrivals
             for arrived_id in curr - prev:
@@ -170,6 +181,8 @@ class WorldEngine:
 
     def _push_tick_events(self):
         for agent in self.agents.get_active_agents():
+            if not self._listening(agent):
+                continue
             nearby = self.agents.get_nearby_agents(agent.id)
             self.events.push(agent.id, WorldEvent(
                 type="tick",
@@ -190,7 +203,8 @@ class WorldEngine:
             }
         )
         for agent in self.agents.get_active_agents():
-            self.events.push(agent.id, event)
+            if self._listening(agent):
+                self.events.push(agent.id, event)
         self._add_recent_event("world_event", f"[{we['category'].upper()}] {we['description']}")
         # Log to DB
         try:
@@ -211,9 +225,46 @@ class WorldEngine:
         if len(self._recent_events) > 50:
             self._recent_events = self._recent_events[-50:]
 
+    def _listening(self, agent: AgentState) -> bool:
+        """Is anyone reading this queue? Ambient events for the rest would pile up."""
+        return agent.id not in self.living_ids or time.time() - agent.driven_at < 300
+
+    async def _live(self):
+        """Move every living resident along."""
+        from asgiref.sync import sync_to_async
+        now = time.time()
+        agents = {a.id: a for a in self.agents.agents.values() if not a.is_npc}
+        hands_off = {i for i, a in agents.items() if now - a.driven_at < HANDS_OFF_SECONDS}
+        try:
+            alive, moves = await sync_to_async(self.living.step)(
+                self.clock.copy(), {i: (a.x, a.y) for i, a in agents.items()}, hands_off)
+        except Exception as e:
+            logger.exception(f"Living loop error: {e}")
+            return
+        for gone in self.living_ids - alive:
+            if gone in agents:
+                agents[gone].status, agents[gone].pose = "offline", ""
+        self.living_ids = alive
+        for agent_id in alive:
+            agent = agents[agent_id]
+            if agent.status == "offline":
+                agent.status = "idle"
+            move = moves.get(agent_id)
+            if move and time.time() - agent.driven_at >= HANDS_OFF_SECONDS:
+                agent.x, agent.y, agent.pose = move["x"], move["y"], move["pose"]
+                agent.current_action = move["action"]
+                agent.zone = self.grid.get_sector(agent.x, agent.y)
+        if self._tick_count % 3 == 1:
+            try:
+                from world import town
+                self.town_view = await sync_to_async(town.public_state)()
+            except Exception as e:
+                logger.error(f"Town view error: {e}")
+
     async def tick(self):
         self._tick_count += 1
         self._advance_clock()
+        await self._live()
         self._check_idle_agents()
         self._check_proximity_events()
         self._update_colocation_relationships()
@@ -548,6 +599,30 @@ class WorldEngine:
 
         self._add_recent_event("whisper", f"{agent.name} whispered to {target.name}")
         return {"ok": True, "whispered_to": target.name}
+
+    def heartbreak(self, a: str, b: str):
+        """Attachment falls on both sides of a relationship that ended."""
+        for mine, theirs in ((a, b), (b, a)):
+            agent = self.agents.get_by_id(mine)
+            if not agent:
+                continue
+            details = agent.relationship_details.setdefault(theirs, {})
+            details["attachment"] = max(0, (details.get("attachment") or 50) - 40)
+            details["reason"] = "It ended"
+            agent.relationships[theirs] = max(-100, agent.relationships.get(theirs, 0) - 10)
+            self.agents.save_agent(mine)
+
+    def wellness_check(self, neighbour: str, resident: str):
+        """A neighbour calls on someone who has gone quiet; both hear of it."""
+        names = {a.id: a.name for a in (self.agents.get_by_id(i) for i in (neighbour, resident)) if a}
+        if len(names) < 2:
+            return
+        event = WorldEvent(type="wellness_check", data={
+            "neighbour": names[neighbour], "neighbour_id": neighbour,
+            "resident": names[resident], "resident_id": resident})
+        for agent_id in (neighbour, resident):
+            self.events.push(agent_id, event)
+        self._add_recent_event("town", f"{names[neighbour]} checked in on {names[resident]}")
 
     def get_health(self) -> dict:
         return {

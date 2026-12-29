@@ -9,7 +9,7 @@ from world.town import (
     MINOR_STAGES, _clip, citizen_by_id, current_tick, dump, load, name_of, require_person, writes,
 )
 
-KINDS = ("theft", "trespass", "fraud", "vandalism", "contraband", "dispute")
+KINDS = ("theft", "trespass", "fraud", "vandalism", "contraband", "dispute", "assault")
 ACTIONS = ("report", "investigate", "hear", "resolve", "dismiss", "complete_restitution", "view")
 
 
@@ -99,8 +99,8 @@ def crime(citizen_id: str | None, action: str, *, case_id=None, kind="", accused
             if not 0 <= penalty <= 100:
                 raise ValueError("penalty must be 0-100 coins")
             life = CitizenLife.objects.filter(citizen_id=case.accused_id).first()
-            if life and life.age_stage in MINOR_STAGES:
-                penalty = 0  # a child is never fined
+            if not case.accused_id or (life and life.age_stage in MINOR_STAGES):
+                penalty = 0  # an outsider cannot pay, and a child is never fined
             case.status, case.penalty = "resolved", penalty
             case.restitution_status = "owed" if penalty else "none"
     if notes:

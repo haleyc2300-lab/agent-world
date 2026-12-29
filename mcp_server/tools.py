@@ -3,6 +3,7 @@ MCP tool definitions for Agent World.
 Each tool is self-documenting -- the descriptions teach agents how to behave.
 """
 import asyncio
+import time
 import os
 
 from asgiref.sync import sync_to_async
@@ -305,13 +306,18 @@ def register_society_tools(app: FastMCP, engine: WorldEngine, civic_lock: asynci
 
     async def tally_and_advance():
         async with civic_lock:
+            acted = {a.id for a in engine.agents.agents.values()
+                     if not a.is_npc and a.driven_at > engine.last_tally}
+            engine.last_tally = time.time()
             results = await sync_to_async(society.tally_open_proposals)()
             for r in results:
                 outcome = "passed" if r["passed"] else "failed"
                 engine._add_recent_event(
                     "tally", f"Proposal #{r['id']} {outcome}: {r['title']} "
                              f"({r['tally']['yes']} yes, {r['tally']['no']} no)")
-            season = await sync_to_async(town_tick.run_tick)()
+            season = await sync_to_async(town_tick.run_tick)(acted)
+            for neighbour, resident in season.pop("wellness_checks"):
+                engine.wellness_check(neighbour, resident)
             for a, b, delta in season.pop("strains"):
                 engine.relationships.update_score(engine.agents.agents, a, b, delta)
                 for agent_id in (a, b):
@@ -320,7 +326,11 @@ def register_society_tools(app: FastMCP, engine: WorldEngine, civic_lock: asynci
                 engine.relationships.update_score(engine.agents.agents, a, b, 2)
                 for agent_id in (a, b):
                     await sync_to_async(engine.agents.save_agent)(agent_id)
+            for a, b in season.pop("heartbreaks"):
+                await sync_to_async(engine.heartbreak)(a, b)
             engine._add_recent_event("town", season["headline"])
+            for newcomer in await engine.admit_newcomers():
+                engine._add_recent_event("town", f"{newcomer} moved to town")
             await engine.tick()
             await engine.refresh_town()
         return results, season

@@ -14,7 +14,7 @@ import random
 from django.db import close_old_connections, connection, transaction
 from pydantic import BaseModel, ConfigDict, Field
 
-from world import looks, wardrobe
+from world import interiors, looks, wardrobe
 from world.models import (
     Amenity, Ballot, Book, ChronicleEntry, CitizenLife, Contract, Household, Institution,
     CrimeCase, GrowthEntry, IntimacyEntry, Marriage, Newcomer, PetCare, Proposal, RestitutionEntry, ShopItem, SocietyCitizen, Structure, TownEvent,
@@ -30,7 +30,8 @@ MINOR_STAGES = ("infant", "child", "teen")
 EMOTIONS = ("love", "hate", "anger", "surprise")
 ACTIVE_MARRIAGE = ("engaged", "married", "separated")
 STRUCTURE_KINDS = ("house", "workshop", "clinic", "grocery", "shop", "school", "library",
-                   "market_stall", "watchtower", "bridge", "garden", "monument", "hall_extension")
+                   "market_stall", "watchtower", "bridge", "garden", "monument", "hall_extension",
+                   "porch", "bench", "field")
 EVENT_KINDS = ("dinner", "market", "wedding", "memorial", "hearing", "festival", "holiday",
                "school_day", "patrol")
 INSTITUTION_KINDS = ("faction", "office", "court", "watch", "military", "school")
@@ -199,6 +200,26 @@ def feel(life: CitizenLife, emotion: str, amount: int):
     life.mood_json = dump(mood)
 
 
+def heartbreak(life: CitizenLife, citizen_id: str, other_name: str, tick: int):
+    """A relationship ended: grief and anger rise, and it leaves a mark on what they believe."""
+    feel(life, "grief", 45)
+    feel(life, "anger", 20)
+    feel(life, "love", -25)
+    beliefs = load(life.beliefs_json, {})
+    belief = beliefs.get("love", {"stance": 0.0, "confidence": 0.3, "evidence": [],
+                                  "dissonance_score": 0.0})
+    old = belief.get("stance", 0.0)
+    belief["stance"] = round(max(-1.0, old - 0.3), 2)
+    belief["evidence"] = (belief.get("evidence", []) + [f"It ended with {other_name}"])[-10:]
+    belief["dissonance_score"] = round(min(1.0, belief.get("dissonance_score", 0.0) + 0.3), 2)
+    beliefs["love"] = belief
+    life.beliefs_json = dump(beliefs)
+    GrowthEntry.objects.create(
+        citizen_id=citizen_id, tick_id=tick, domain="value",
+        old_state=f"love: stance {old}", new_state=f"love: stance {belief['stance']}",
+        trigger_event=f"It ended with {other_name}", reason="Heartbreak")
+
+
 def enforce_eligibility():
     """Pets, minors and the dead can never vote; minors gain the vote on becoming adults."""
     pets = {p for h in Household.objects.all() for p in load(h.pet_ids_json, [])}
@@ -304,6 +325,14 @@ SEED_AMENITIES = [
 ]
 
 
+FOUNDERS_BOOK = (
+    "Founders: Ancient Cities From Ground Up",
+    "How first towns lasted. Water: fetch it clean and keep it near. Drains: carry waste away "
+    "or sickness follows. Food: grow and store it before winter. Shelter: walls and a roof, "
+    "mended early. Law: settle quarrels in the open and repair what you break. Story: tell each "
+    "other who you are, so people stay.")
+
+
 def seed_extras():
     """Added by name, so a town that already has stock and institutions gets them too."""
     shops = {s.name: s.structure_id for s in Structure.objects.all()}
@@ -319,6 +348,9 @@ def seed_extras():
     for key, name, zone, x, y, description in SEED_AMENITIES:
         Amenity.objects.get_or_create(key=key, defaults={
             "name": name, "zone": zone, "x": x, "y": y, "description": description})
+    Book.objects.get_or_create(title=FOUNDERS_BOOK[0], defaults={
+        "topic": "founding", "summary": FOUNDERS_BOOK[1], "author_id": "", "holder_id": "",
+        "location_structure_id": shops.get("Oak Hill Library")})
     Institution.objects.get_or_create(name="Soup Critique Charter", defaults={
         "kind": "faction",
         "mandate": "Anyone may critique the soup plainly. No vote, ration or standing depends on it."})
@@ -461,7 +493,8 @@ def _join_guardians(child_id: str, guardian_ids: list[str]):
 
 LIFE_ACTIONS = ("set_job", "exercise", "rest", "clinic_visit", "recovery", "feel", "focus",
                 "set_allergies", "create_household", "join_household", "leave_household",
-                "adopt_pet", "clean_up", "fire_check", "fix_utilities")
+                "adopt_pet", "clean_up", "fire_check", "fix_utilities", "eat", "sleep",
+                "wash_hands")
 
 
 @writes
@@ -486,6 +519,23 @@ def update_life(citizen_id: str, action: str, *, job_title="", shift_zone="",
         life.health = clamp(life.health + 2)
     elif action == "rest":
         life.fatigue = clamp(life.fatigue - 30)
+    elif action == "sleep":
+        life.fatigue = clamp(life.fatigue - 40)
+    elif action == "eat":
+        town = resources()
+        if town.food < 1:
+            raise ValueError("The common table is empty")
+        town.food -= 1
+        town.save()
+        life.hunger = clamp((10 if life.hunger is None else life.hunger) - 40)
+        life.health = clamp(life.health + 2)
+    elif action == "wash_hands":
+        tick = current_tick()
+        if life.washed_tick != tick:
+            town = resources()
+            town.hygiene = clamp(upkeep_level(town, "hygiene") + 1)
+            town.save()
+        life.washed_tick = tick
     elif action == "clinic_visit":
         town = resources()
         if town.medicine < 1:
@@ -497,6 +547,7 @@ def update_life(citizen_id: str, action: str, *, job_title="", shift_zone="",
         life.personal_funds -= fee
         life.health = clamp(life.health + 25)
         life.illness = ""
+        life.injury = ""
         state = load(life.addiction_state_json, {})
         for habit in state.values():
             if habit.get("recovering"):
@@ -575,6 +626,7 @@ def update_life(citizen_id: str, action: str, *, job_title="", shift_zone="",
         life.school_enrolled = bool(school_enrolled)
     if focus_goal:
         life.focus_goal = _clip(focus_goal, 280, "focus_goal")
+        life.own_goal_tick = current_tick()
     if temp_pref_c is not None:
         life.temp_pref_c = clamp(temp_pref_c, -10, 35)
     if next_wakeup_at:
@@ -659,6 +711,11 @@ def marriage(citizen_id: str, action: str, *, partner_id="", vows="", shared_nam
         if action == "stop_dating":
             if not pair:
                 raise ValueError("You are not dating")
+            if pair.status == "dating":
+                for mine, my_life, theirs in ((citizen_id, life, partner),
+                                              (partner_id, other, citizen)):
+                    heartbreak(my_life, mine, theirs.agent.name, tick)
+                    my_life.save()
             pair.delete()
             return {"status": "not dating", "partner_id": partner_id}
         if not pair:
@@ -730,13 +787,15 @@ def marriage(citizen_id: str, action: str, *, partner_id="", vows="", shared_nam
         if m.status != "married":
             raise ValueError("Only a married couple can separate")
         m.status, consents = "separated", set()
+        heartbreak(life, citizen_id, partner.agent.name, tick)
+        heartbreak(other, other_id, citizen.agent.name, tick)
     elif action == "divorce":
         if m.status not in ACTIVE_MARRIAGE:
             raise ValueError("Nothing to end")
         m.status, m.ended_tick = "divorced", tick
         life.partner_id = other.partner_id = ""
-        for mine in (life, other):
-            feel(mine, "love", -30)
+        heartbreak(life, citizen_id, partner.agent.name, tick)
+        heartbreak(other, other_id, citizen.agent.name, tick)
     else:
         raise ValueError("action must be date, stop_dating, propose, accept, decline, marry, separate or divorce")
 
@@ -1035,26 +1094,70 @@ def _contract_view(c: Contract) -> dict:
 
 # --- Buildings ---
 
+def _plan(town, name, kind, zone, materials_cost, grid, placement, room_kind) -> dict:
+    """
+    A new site, or a fixture for a room. Indoor things only go under a roof: an
+    enclosed building in the zone takes the fixture, else its shell is planned first.
+    """
+    if placement not in ("indoor", "outdoor"):
+        raise ValueError("placement is required: 'indoor' or 'outdoor'")
+    room_kind = (room_kind or "").strip().lower()
+    if not room_kind:
+        raise ValueError("room_kind is required, e.g. kitchen, shower, home, garden or bench")
+    zone = _known_zone(zone, grid.sector_names)
+
+    if room_kind in interiors.FIXTURES:
+        if placement != "indoor" or (kind and kind not in interiors.ENCLOSED_KINDS):
+            raise ValueError(f"A {room_kind} can only go indoors, inside a roofed building")
+        hosts = [s for s in Structure.objects.filter(zone=zone, kind__in=interiors.ENCLOSED_KINDS)
+                 if not kind or s.kind == kind]
+        suited = interiors.AFFINITY[room_kind]
+        hosts.sort(key=lambda s: (s.progress_pct < 100, s.kind not in suited, s.structure_id))
+        host = next((s for s in hosts if s.kind in suited or kind), None)
+        if host:
+            present = interiors.fittings(host)
+            if room_kind not in present:
+                if town.materials < 10:
+                    raise ValueError(f"Not enough materials: need 10, the town has {town.materials}")
+                town.materials -= 10
+                town.save()
+                host.fittings_json = dump(present + [room_kind])
+                host.save(update_fields=["fittings_json"])
+            return {**_structure_view(host), "attached": True}
+        kind = kind or interiors.SHELL_KIND[room_kind]
+        fixtures = [room_kind]
+    else:
+        fixtures = []
+        kind = kind or next((k for k, rooms in interiors.ROOM_KINDS.items() if room_kind in rooms), "")
+
+    if kind not in STRUCTURE_KINDS:
+        raise ValueError(f"kind must be one of {STRUCTURE_KINDS}")
+    wanted = interiors.placement_of(kind)
+    if placement != wanted:
+        raise ValueError(f"A {kind} is built {wanted}s")
+    if not fixtures and room_kind not in interiors.ROOM_KINDS[kind]:
+        raise ValueError(f"A {kind} has room_kind {', '.join(interiors.ROOM_KINDS[kind])}")
+    name = _clip(name, 100, "name")
+    if not name or Structure.objects.filter(name__iexact=name).exists():
+        raise ValueError("A new, unused name is required")
+    x, y = _free_site(grid, zone, interiors.WIDTHS.get(kind, 144))
+    s = Structure.objects.create(
+        name=name, kind=kind, zone=zone, x=x, y=y, created_tick=town.tick_id,
+        materials_cost=clamp(materials_cost, 10, 200), placement=placement,
+        room_kind=room_kind, fittings_json=dump(fixtures))
+    return _structure_view(s)
+
+
 @writes
 def build(citizen_id: str, action: str, *, structure_id=None, name="", kind="", zone="",
-          materials_cost=40, grid=None):
+          materials_cost=40, grid=None, placement="", room_kind=""):
     """plan a site, then build it in four work steps, or repair it. Returns the site to walk to."""
     citizen, life = citizen_by_id(citizen_id)
     require_adult(citizen, life)
     town = resources()
 
     if action == "plan":
-        if kind not in STRUCTURE_KINDS:
-            raise ValueError(f"kind must be one of {STRUCTURE_KINDS}")
-        zone = _known_zone(zone, grid.sector_names)
-        name = _clip(name, 100, "name")
-        if not name or Structure.objects.filter(name__iexact=name).exists():
-            raise ValueError("A new, unused name is required")
-        x, y = _free_site(grid, zone)
-        s = Structure.objects.create(
-            name=name, kind=kind, zone=zone, x=x, y=y, created_tick=town.tick_id,
-            materials_cost=clamp(materials_cost, 10, 200))
-        return _structure_view(s)
+        return _plan(town, name, kind, zone, materials_cost, grid, placement, room_kind)
 
     s = Structure.objects.filter(pk=structure_id).first()
     if not s:
@@ -1103,8 +1206,8 @@ def build(citizen_id: str, action: str, *, structure_id=None, name="", kind="", 
     return _structure_view(s)
 
 
-def _free_site(grid, zone: str) -> tuple[int, int]:
-    taken = [(s.x, s.y) for s in Structure.objects.all()]
+def _free_site(grid, zone: str, width: int = 208) -> tuple[int, int]:
+    taken = [(s.x, s.y, interiors.WIDTHS.get(s.kind, 144)) for s in Structure.objects.all()]
     tiles = sorted(grid.sectors[zone])
     random.shuffle(tiles)
     cx, cy = grid.get_sector_center(zone)
@@ -1115,7 +1218,7 @@ def _free_site(grid, zone: str) -> tuple[int, int]:
             for dy in (-radius, radius)]
         for x, y in ring:
             if 3 < x < grid.maze_width - 4 and 5 < y < grid.maze_height - 3 and \
-                    all(abs(x - a) > 6 or abs(y - b) > 5 for a, b in taken):
+                    all(abs(x - a) > (width + w) / 64 or abs(y - b) > 5 for a, b, w in taken):
                 return x, y
     return cx, cy
 
@@ -1124,7 +1227,11 @@ def _structure_view(s: Structure) -> dict:
     return {"structure_id": s.structure_id, "name": s.name, "kind": s.kind, "zone": s.zone,
             "x": s.x, "y": s.y, "progress_pct": s.progress_pct, "status": s.status,
             "condition_pct": s.condition_pct, "materials_cost": s.materials_cost,
-            "builder_ids": load(s.builder_ids_json, [])}
+            "builder_ids": load(s.builder_ids_json, []),
+            "placement": s.placement or interiors.placement_of(s.kind),
+            "room_kind": s.room_kind or interiors.ROOM_KINDS.get(s.kind, (s.kind,))[0],
+            "enclosed": interiors.is_enclosed(s), "interior": interiors.plan_of(s),
+            "fittings": interiors.fittings(s)}
 
 
 # --- Events ---
@@ -1321,6 +1428,9 @@ def public_state() -> dict:
                 "appearance": load(life.appearance_json, {}),
                 "chosen": life.appearance_chosen_by_self, "goal": life.focus_goal,
                 "cause_of_death": life.cause_of_death,
+                # Only what anyone passing could see.
+                "fever": bool(life.illness), "hurt": bool(life.injury),
+                "tired": life.fatigue >= 65, "unwell": life.health < 50,
                 "household": home.name if home else "",
                 "home": {"lockable_doors": home.lockable_doors is not False,
                          "showers": 1 if home.showers is None else home.showers} if home else None,
@@ -1353,13 +1463,15 @@ def public_state() -> dict:
         "cases": [case_view(c, names, citizens) for c in CrimeCase.objects.order_by("-case_id")[:20]],
         "repairs": [{"tick_id": r.tick_id, "kind": r.kind, "description": r.description,
                      "citizen_ids": load(r.citizen_ids_json, [])}
-                    for r in RestitutionEntry.objects.order_by("-entry_id")[:20]],
+                    for r in RestitutionEntry.objects.exclude(kind="hold").order_by("-entry_id")[:20]],
         "citizens": people,
         "structures": [_structure_view(s) for s in Structure.objects.order_by("structure_id")],
         "wildlife": [{"id": w.wildlife_id, "species": w.species, "x": w.x, "y": w.y,
                       "count": w.count, "temperament": w.temperament}
                      for w in Wildlife.objects.order_by("wildlife_id")],
         "events": [_event_view(e) for e in TownEvent.objects.filter(status="scheduled")],
+        "rogue": load(town.incidents_json, {}).get("rogue"),
+        "outbreak": bool(load(town.incidents_json, {}).get("outbreak")),
         "headline": latest.headline if latest else "",
         "chronicle": chronicle(10),
     }
@@ -1397,7 +1509,8 @@ def case_view(case: CrimeCase, names: dict, citizens) -> dict:
     proven = case.status == "resolved"
     return {"case_id": case.case_id, "tick_id": case.tick_id, "kind": case.kind,
             "status": case.status, "accused_id": "" if minor else case.accused_id,
-            "accused": "a minor" if minor else names.get(case.accused_id, "?"),
+            "accused": "a minor" if minor else
+                       names.get(case.accused_id, "?") if case.accused_id else "an outsider",
             "label": "resolved" if proven else
                      "dismissed" if case.status == "dismissed" else "reported, not proven",
             "penalty": case.penalty, "restitution_status": case.restitution_status}

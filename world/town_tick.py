@@ -4,13 +4,16 @@ One town tick, run by the clerk's tally_and_advance_tick. A tick is one season.
 Randomness is seeded by the tick number, so a tick can be replayed in tests.
 NPCs have no life record and are never touched.
 """
+import math
 import random
 
 
 from world.models import (
+    RestitutionEntry,
     Book, ChronicleEntry, CitizenLife, Household, Institution, Marriage, ShopItem,
     SocietyCitizen, Structure, TownEvent, Wildlife,
 )
+from world import care, cognition, survival
 from world.ripples import ripples
 from world.town import (
     EMOTIONS, MINOR_STAGES, age_years, clamp, dump, enforce_eligibility, feel, is_pet, life_of,
@@ -29,10 +32,13 @@ HOLIDAYS = {"spring": "Bloom Day", "summer": "Lantern Night",
             "autumn": "Harvest Supper", "winter": "Longnight"}
 WEAR = {"storm": 8, "snow": 5, "rain": 3, "wind": 2, "heat": 2}
 LIFESPAN_YEARS = 80
+# Meals the fields and stores bring in per living resident each season.
+HARVEST = {"spring": 1.0, "summer": 1.25, "autumn": 1.35, "winter": 0.8}
+STARVING, SPENT = 90, 90
 
 
 @writes
-def run_tick() -> dict:
+def run_tick(acted: set = frozenset()) -> dict:
     seed()
     town = resources()
     town.tick_id += 1
@@ -47,8 +53,6 @@ def run_tick() -> dict:
     town.holiday_name = HOLIDAYS[town.season] if rng.random() < 0.35 else ""
 
     notes, boosts = [], []
-    town.food += 12 if town.season in ("summer", "autumn") else 5
-    town.medicine += 2
     town.materials += 8
 
     citizens = list(SocietyCitizen.objects.select_related("agent").order_by("agent__name", "pk"))
@@ -56,20 +60,45 @@ def run_tick() -> dict:
     names = {c.pk: c.agent.name for c in citizens}
 
     _upkeep(town, lives, notes)
+    alive = sum(1 for life in lives.values() if life.alive)
+    town.food += 12 if town.season in ("summer", "autumn") else 5
+    cap = alive * 4 + 200
+    if town.food < cap:
+        town.food = min(cap, town.food + math.ceil(alive * HARVEST[town.season]))
+    town.medicine += 2 + alive // 20
+    company = _company(citizens, lives)
 
+    before = {pk: (life.hunger or 0, life.fatigue, life.loneliness or 0) for pk, life in lives.items()}
     for citizen in citizens:
         life = lives[citizen.pk]
         if not life.alive:
             continue
         pet = is_pet(citizen)
         _body(town, rng, life, pet, names[citizen.pk], notes)
+        if not pet:
+            _loneliness(life, citizen.pk in company)
         _age(life, tick, pet, names[citizen.pk], notes)
         _work(town, life, pet)
         mood = load(life.mood_json, {})
-        life.mood_json = dump({e: max(0, mood.get(e, 0) - 5) for e in EMOTIONS + ("stress",)})
+        keys = dict.fromkeys(EMOTIONS + ("stress",) + tuple(mood))
+        life.mood_json = dump({e: max(0, mood.get(e, 0) - 5) for e in keys})
+        if (life.loneliness or 0) >= 60:
+            feel(life, "loneliness", 20)
+            feel(life, "sadness", 15)
+            feel(life, "stress", 8)
         if town.holiday_name:
             feel(life, "surprise", 10)
             feel(life, "love", 5)
+
+    # Their own random stream, so the older events replay as before.
+    wild = random.Random(f"life-{tick}")
+    survival.outbreak(town, wild, citizens, lives, names, notes)
+    survival.rogues(town, wild, citizens, lives, names, notes)
+    survival.mischief(town, wild, citizens, lives, names, notes)
+    fought = survival.fights(town, wild, citizens, lives, names, notes)
+    heartbroken = survival.breakups(town, wild, citizens, lives, names, notes)
+
+    checks = care.ladder(town, citizens, lives, names, notes, acted)
 
     for citizen in citizens:
         life = lives[citizen.pk]
@@ -77,10 +106,12 @@ def run_tick() -> dict:
             _bury(town, citizen, life, lives, names, notes)
 
     _events(town, lives, boosts, notes)
-    strains = ripples(town, rng, citizens, lives, names, notes)
+    strains = ripples(town, rng, citizens, lives, names, notes) + fought
     _restock()
     _wildlife(rng)
     _terms(tick, lives, notes)
+
+    _learn(tick, citizens, lives, before, fought)
 
     for life in lives.values():
         life.save()
@@ -104,7 +135,30 @@ def run_tick() -> dict:
         tick_id=tick, defaults={"headline": headline, "summary": summary[:4000]})
     return {"tick_id": tick, "headline": headline, "season": town.season,
             "weather": town.weather, "temperature_c": town.temperature_c,
-            "holiday_name": town.holiday_name, "boosts": boosts, "strains": strains}
+            "holiday_name": town.holiday_name, "boosts": boosts, "strains": strains,
+            "heartbreaks": heartbroken, "wellness_checks": checks}
+
+
+def _learn(tick, citizens, lives, before, fought):
+    """Each resident draws their own lesson from what the season did to them."""
+    brawlers = {pk for a, b, _ in fought for pk in (a, b)}
+    menders = {pk for r in RestitutionEntry.objects.filter(kind="repair", tick_id__gte=tick - 1)
+               for pk in load(r.citizen_ids_json, [])}
+    for citizen in citizens:
+        life = lives[citizen.pk]
+        if not life.alive or is_pet(citizen):
+            continue
+        hunger, fatigue, lonely = before[citizen.pk]
+        now = life.loneliness or 0
+        outcomes = [name for name, happened in (
+            ("hunger", (life.hunger or 0) > max(hunger, 40)),
+            ("fatigue", life.fatigue > max(fatigue, 60)),
+            ("loneliness", now > lonely), ("company", now < lonely),
+            ("conflict", citizen.pk in brawlers), ("repair", citizen.pk in menders)) if happened]
+        weights = cognition.settle(load(life.action_weights_json, {}))
+        for outcome in outcomes:
+            weights = cognition.plasticity_update(weights, outcome)
+        life.action_weights_json = dump(weights)
 
 
 def _upkeep(town, lives, notes):
@@ -129,14 +183,41 @@ def _upkeep(town, lives, notes):
         s.save()
 
 
+def _company(citizens, lives) -> set[str]:
+    """Who has someone: a friend, a housemate, or a gathering to go to."""
+    living = {pk for pk, life in lives.items() if life.alive}
+    together = set()
+    for home in Household.objects.all():
+        members = [m for m in load(home.member_ids_json, []) if m in living]
+        if len(members) + len(load(home.pet_ids_json, [])) > 1:
+            together.update(members)
+    for event in TownEvent.objects.filter(status="scheduled", tick_id__lte=resources().tick_id):
+        together.update(load(event.rsvp_ids_json, []))
+    for c in citizens:
+        scores = load(c.agent.relationships_json, {})
+        if any(score >= 10 and other in living for other, score in scores.items()):
+            together.add(c.pk)
+    return together
+
+
+def _loneliness(life, has_company: bool):
+    now = life.loneliness or 0
+    life.loneliness = clamp(now - 20 if has_company else now + 20)
+
+
 def _body(town, rng, life, pet, name, notes):
-    """Food, weight, comfort, cravings and illness."""
+    """Food, hunger, weight, sleep, cravings, injury and illness."""
     ate = life.pending_nutrition
-    if town.food > 0:  # the common table
+    meal = town.food > 0  # the common table
+    if meal:
         town.food -= 1
         ate += 2
-    else:
-        life.health = clamp(life.health - 5)
+    hunger = 10 if life.hunger is None else life.hunger
+    life.hunger = clamp(hunger + 35 - (45 if meal else 0) - life.pending_nutrition * 8)
+    if life.hunger >= STARVING:
+        life.health = clamp(life.health - 25)
+    elif life.hunger >= 60:
+        life.health = clamp(life.health - 12)
 
     adult_size = life.age_stage in ("adult", "elder")
     if pet:
@@ -153,11 +234,13 @@ def _body(town, rng, life, pet, name, notes):
         gap = max(0, gap - 10)  # walls and a hearth
     if gap > 12:
         life.health = clamp(life.health - 3)
-        life.fatigue = clamp(life.fatigue + 8)
+        life.fatigue = clamp(life.fatigue + 25)  # too cold or hot to sleep
     else:
-        life.fatigue = clamp(life.fatigue - 20)
-        if not life.illness:
+        life.fatigue = clamp(life.fatigue - 30)
+        if not life.illness and not life.injury and life.hunger < 60:
             life.health = clamp(life.health + 3)
+    if life.fatigue >= SPENT:
+        life.health = clamp(life.health - 15)
 
     state = load(life.addiction_state_json, {})
     for substance, habit in list(state.items()):
@@ -176,6 +259,15 @@ def _body(town, rng, life, pet, name, notes):
             del state[substance]
     life.addiction_state_json = dump(state)
 
+    if life.injury:
+        if town.medicine > 0:
+            town.medicine -= 1
+            life.health = clamp(life.health + 4)
+            life.injury = ""
+            notes.append((8, f"{name}'s injury was treated at the clinic"))
+        else:
+            life.health = clamp(life.health - 3)
+
     if life.illness:
         if town.medicine > 0:
             town.medicine -= 1
@@ -185,6 +277,8 @@ def _body(town, rng, life, pet, name, notes):
                 notes.append((8, f"{name} recovered"))
         else:
             life.health = clamp(life.health - 6)
+            if rng.random() < 0.25:
+                life.illness = ""
     elif rng.random() < (0.12 if gap > 12 else 0.03):
         life.illness = "chill" if town.temperature_c < 8 else "fever"
         life.health = clamp(life.health - 8)
@@ -216,7 +310,12 @@ def _work(town, life, pet):
 
 def _dies(rng, life, tick) -> bool:
     if life.health <= 0:
-        life.cause_of_death = life.illness or "poor health"
+        if (life.hunger or 0) >= STARVING:
+            life.cause_of_death = "starvation"
+        elif life.fatigue >= SPENT:
+            life.cause_of_death = "exhaustion"
+        else:
+            life.cause_of_death = life.illness or life.injury or "poor health"
         return True
     over = age_years(life, tick) - LIFESPAN_YEARS
     if over > 0 and rng.random() < min(0.9, over * 0.02):
