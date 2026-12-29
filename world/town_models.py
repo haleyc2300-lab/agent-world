@@ -70,6 +70,8 @@ class CitizenLife(models.Model):
     # What happened since the last tick; the tick turns it into fitness_weight.
     pending_nutrition = models.IntegerField(default=0)
     pending_exercise = models.IntegerField(default=0)
+    # The closet (see world/wardrobe.py). Nullable so SQLite adds it in place.
+    wardrobe_json = models.TextField(null=True, blank=True)
 
     class Meta:
         app_label = "world"
@@ -241,3 +243,41 @@ class ChronicleEntry(models.Model):
     class Meta:
         app_label = "world"
         db_table = "town_chronicle"
+
+
+class PhoneMessage(models.Model):
+    msg_id = models.AutoField(primary_key=True)
+    tick_id = models.IntegerField(default=0)
+    kind = models.CharField(max_length=4, default="text")  # text or call
+    from_id = models.CharField(max_length=255, db_index=True)
+    to_id = models.CharField(max_length=255, db_index=True)
+    body = models.TextField(default="", blank=True)
+    duration_sec = models.IntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        app_label = "world"
+        db_table = "phone_messages"
+
+
+class SocialPost(models.Model):
+    post_id = models.AutoField(primary_key=True)
+    tick_id = models.IntegerField(default=0)
+    author_id = models.CharField(max_length=255, db_index=True)
+    body = models.TextField()
+    likes_json = _list()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        app_label = "world"
+        db_table = "social_posts"
+
+
+class VoterRegistration(models.Model):
+    citizen_id = models.CharField(max_length=255, primary_key=True)
+    tick_id = models.IntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        app_label = "world"
+        db_table = "voter_registrations"

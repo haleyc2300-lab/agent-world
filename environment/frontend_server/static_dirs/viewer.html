@@ -120,27 +120,39 @@
 
   /* Click-to-inspect drawer */
   #agent-detail {
-    position: fixed; top: 0; right: 0; bottom: 0; width: 340px; z-index: 30;
+    position: fixed; top: 0; right: 0; bottom: 0; width: min(380px, 100%); z-index: 30;
     background: #1f1d1b; border-left: 1px solid #5a5248; box-shadow: -12px 0 32px rgba(0,0,0,0.45);
     display: flex; flex-direction: column; transform: translateX(105%);
     transition: transform 0.25s ease, visibility 0.25s; visibility: hidden;
   }
   #agent-detail.visible { transform: none; visibility: visible; }
   #agent-detail-header { display: flex; align-items: center; gap: 12px; padding: 12px; border-bottom: 1px solid #3a352f; background: #292622; }
+  #agent-detail-header > div { min-width: 0; overflow-wrap: anywhere; }
   #detail-portrait { width: 56px; height: 72px; flex-shrink: 0; }
   #agent-detail-header .detail-name { font-size: 16px; font-weight: 700; color: #fff; display: block; }
   #agent-detail-header .detail-zone { font-size: 11px; color: #a89f92; display: block; }
-  #agent-detail-header .back-btn { margin-left: auto; background: none; border: 1px solid #5a5248; color: #ddd; border-radius: 6px; width: 28px; height: 28px; cursor: pointer; font-size: 16px; }
-  #detail-body { flex: 1; overflow-y: auto; font-size: 12px; line-height: 1.55; }
+  #agent-detail-header .back-btn { margin-left: auto; flex-shrink: 0; background: none; border: 1px solid #5a5248; color: #ddd; border-radius: 6px; width: 28px; height: 28px; cursor: pointer; font-size: 16px; }
+  #detail-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); flex-shrink: 0; border-bottom: 1px solid #3a352f; background: #292622; }
+  #detail-tabs button { background: none; border: none; border-bottom: 2px solid transparent; color: #a89f92; padding: 8px 2px; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+  #detail-tabs button:hover { color: #fff; }
+  #detail-tabs button[aria-selected="true"] { color: #ffd45a; border-bottom-color: #ffd45a; }
+  #detail-body { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
   #detail-body section { padding: 9px 14px; border-bottom: 1px solid #332f2a; }
   #detail-body h4 { font-size: 9px; letter-spacing: 1.3px; text-transform: uppercase; color: #8f8578; margin-bottom: 4px; }
   #detail-body .row { display: flex; justify-content: space-between; gap: 10px; }
+  #detail-body .row span { min-width: 0; }
   #detail-body .row span:first-child { color: #a89f92; }
   #detail-body .row span:last-child { color: #eee; text-align: right; }
   #detail-body .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; border: 1px solid #0008; margin-right: 4px; vertical-align: -1px; }
   #detail-body .meter { display: inline-block; width: 110px; height: 6px; border-radius: 3px; background: #3a352f; overflow: hidden; }
   #detail-body .meter i { display: block; height: 100%; background: #e8a35b; }
-  #detail-body .muted { color: #776f65; }
+  #detail-body .muted { color: #8f877c; }
+  #detail-body .badge { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 11px; font-weight: 600; background: #4a3030; color: #ffb4a8; }
+  #detail-body .badge.ok { background: #1f4236; color: #7cf0c8; }
+  #detail-body .badge.todo { background: #4a4022; color: #ffd97a; }
+  #detail-body .card { background: #2a2723; border: 1px solid #383229; border-radius: 6px; padding: 6px 9px; margin-top: 5px; }
+  #detail-body .card.active { border-color: #ffd45a; }
+  #detail-body .meta { font-size: 10px; color: #8f877c; }
   .rel-name { color: #ddd; }
   .rel-positive { color: #55efc4; }
   .rel-negative { color: #ff6b6b; }
@@ -149,6 +161,24 @@
   #weather-fx { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 5; }
   #town-line { font-size: 11px; color: #a89f92; font-weight: 400; margin-top: 3px; }
   #town-header { padding: 12px; font-size: 15px; font-weight: 700; color: #fff; border-bottom: 1px solid #333; flex-shrink: 0; }
+
+  /* Half-screen and narrow windows */
+  #info-bar { white-space: nowrap; overflow: hidden; }
+  @media (max-width: 1000px) {
+    #sidebar { width: 250px; flex-shrink: 0; }
+    #main-area { min-width: 0; }
+    #mcp-info, #info-bar .hint { display: none; }
+    #minimap-container { width: 144px; height: 104px; }
+    #minimap { width: 140px; height: 100px; }
+    #info-bar { gap: 10px; padding: 0 10px; }
+  }
+  @media (max-width: 600px) {
+    body { flex-direction: column; }
+    #main-area { flex: 1; min-height: 0; }
+    #sidebar { width: 100%; height: 42vh; border-left: none; border-top: 1px solid #444; }
+    #minimap-container { display: none; }
+    #agent-detail { width: 100%; }
+  }
 
   ::-webkit-scrollbar { width: 5px; }
   ::-webkit-scrollbar-track { background: transparent; }
@@ -176,7 +206,7 @@
       <span class="zoom-label" id="zoom-label">1.0x</span>
       <button id="zoom-in" title="Zoom in">+</button>
     </div>
-    <span>Drag or arrow keys to move camera</span>
+    <span class="hint">Drag or arrow keys to move camera</span>
     <span class="status" id="status"><span class="disconnected">Connecting...</span></span>
   </div>
 </div>
@@ -209,7 +239,13 @@
     </div>
     <button class="back-btn" title="Close" onclick="closeAgentDetail()">&times;</button>
   </div>
-  <div id="detail-body"></div>
+  <div id="detail-tabs" role="tablist">
+    <button role="tab" data-tab="overview">Overview</button>
+    <button role="tab" data-tab="closet">Closet</button>
+    <button role="tab" data-tab="phone">Phone</button>
+    <button role="tab" data-tab="logs">Logs</button>
+  </div>
+  <div id="detail-body" role="tabpanel"></div>
 </aside>
 
 <script src="https://cdn.jsdelivr.net/npm/phaser@3.55.2/dist/phaser.js"></script>

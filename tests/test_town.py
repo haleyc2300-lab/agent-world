@@ -214,3 +214,97 @@ def test_migration_is_idempotent():
     with connection.schema_editor() as editor:
         migration.create_missing_tables(apps, editor)
     assert TownResources.objects.get(id=1).food == 7
+
+
+@pytest.mark.django_db(transaction=True)
+def test_phone_closet_and_voter_registration(world):
+    engine, app = world
+
+    async def scenario():
+        people = await arrive(
+            app, "Ada", "Ben", "Kid", "Miso", "Pat", Ada={"appearance": LOOKS},
+            Kid={"age_years": 8}, Miso={"vote_status": "ineligible_pet"},
+            Pat={"vote_status": "parked_unconsented"})
+        ada, ben = people["Ada"], people["Ben"]
+        ada_id, ben_id = ada["citizen_id"], ben["citizen_id"]
+        a_key, b_key = ada["agent_api_key"], ben["agent_api_key"]
+
+        for bad in ({"citizen_id": ben_id, "agent_api_key": a_key}, {"citizen_id": ada_id}):
+            assert "error" in await call(app, "get_resident_phone_dossier", **bad)
+        assert "No society citizen" in (await call(
+            app, "get_resident_phone_dossier", _bearer=CLERK, citizen_id="npc-felix"))["error"]
+
+        sent = await call(app, "send_text_or_call", citizen_id=ada_id, to_id=ben_id,
+                          body="Soup tonight?", agent_api_key=a_key)
+        assert sent["to_name"] == "Ben"
+        await call(app, "send_text_or_call", citizen_id=ben_id, to_id=ada_id, kind="call",
+                   duration_sec=90, agent_api_key=b_key)
+        assert "error" in await call(app, "send_text_or_call", citizen_id=ada_id,
+                                     to_id=people["Miso"]["citizen_id"], body="hi",
+                                     agent_api_key=a_key)
+
+        made = await call(app, "post_social_update", citizen_id=ada_id, body="Garden is up",
+                          agent_api_key=a_key)
+        for _ in range(2):
+            liked = await call(app, "post_social_update", citizen_id=ben_id, action="like",
+                               post_id=made["post_id"], agent_api_key=b_key)
+        assert liked["likes_json"] == [ben_id]
+
+        added = await call(app, "swap_outfit_from_closet", citizen_id=ben_id, action="add",
+                           outfit_style="robe", outfit_color="red", agent_api_key=b_key)
+        robe = next(o for o in added["wardrobe_json"] if o["outfit_style"] == "robe")
+        worn = await call(app, "swap_outfit_from_closet", citizen_id=ben_id,
+                          outfit_id=robe["outfit_id"], agent_api_key=b_key)
+        assert worn["active_outfit"] == robe
+        assert "do not own" in (await call(
+            app, "swap_outfit_from_closet", citizen_id=ben_id, outfit_id=999,
+            agent_api_key=b_key))["error"]
+
+        assert (await call(app, "register_voter", citizen_id=ada_id,
+                           agent_api_key=a_key))["status"] == "registered"
+        for name, reason in (("Miso", "ineligible_pet"), ("Kid", "ineligible_minor"),
+                             ("Pat", "parked_unconsented")):
+            refused = await call(app, "register_voter", _bearer=CLERK,
+                                 citizen_id=people[name]["citizen_id"])
+            assert reason in refused["error"]
+
+        proposal = await call(app, "submit_proposal", agent_api_key=a_key, title="Well")
+        await call(app, "cast_vote", agent_api_key=a_key, proposal_id=proposal["proposal_id"],
+                   choice="abstain", short_reason="hush-hush")
+        record = await call(app, "get_resident_phone_dossier", citizen_id=ada_id,
+                            agent_api_key=a_key)
+        assert [t["body"] for t in record["texts"]] == ["Soup tonight?"]
+        assert record["phone_calls"][0]["duration_sec"] == 90
+        assert record["social_posts"][0]["body"] == "Garden is up"
+        assert record["voter_registration"]["status"] == "registered"
+        assert record["active_outfit"]["outfit_style"] == "dress"
+        assert {"health", "fitness_weight", "personal_funds", "relationships"} <= set(record)
+        assert any("Ben" in e["description"] for e in record["recent_events"])
+        assert "hush-hush" not in json.dumps(record) and "abstain" not in json.dumps(record)
+        assert a_key not in json.dumps(record)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.django_db(transaction=True)
+def test_closet_migration_is_idempotent_and_touches_only_the_closet():
+    from importlib import import_module
+    from django.apps import apps
+    from world.models import AgentRecord
+    migration = import_module("world.migrations.0009_phone_social_wardrobe")
+    agent = AgentRecord.objects.create(agent_id="a", api_key="k", name="Akme")
+    citizen = SocietyCitizen.objects.create(agent=agent, zone="Johnson Park")
+    CitizenLife.objects.create(citizen=citizen, personal_funds=7, appearance_json=json.dumps(LOOKS))
+    before = CitizenLife.objects.values().get(pk="a")
+
+    for _ in range(2):
+        with connection.schema_editor() as editor:
+            migration.create_missing(apps, editor)
+            migration.seed_closets(apps, editor)
+
+    after = CitizenLife.objects.values().get(pk="a")
+    closet = json.loads(after.pop("wardrobe_json"))
+    assert (closet[0]["outfit_style"], closet[0]["outfit_color"]) == ("dress", "green")
+    assert len(closet) == 4
+    before.pop("wardrobe_json")
+    assert after == before
