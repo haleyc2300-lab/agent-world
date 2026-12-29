@@ -16,6 +16,7 @@ from world.models import AgentRecord, Ballot, Ledger, Proposal, SocietyCitizen
 
 ELIGIBLE = "eligible"
 CHOICES = ("yes", "no", "abstain")
+MAX_REASON = 280
 
 
 class _Strict(BaseModel):
@@ -123,8 +124,31 @@ def save_citizens(records: list[dict]):
             Ledger.objects.create(citizen=citizen, **r["ledgers"])
 
 
+def _ballot_box(proposal: Proposal, voters: list[SocietyCitizen]) -> list[dict]:
+    """
+    One entry per voter, keyed by citizen_id. Choice and reason stay out until the
+    proposal is closed.
+    """
+    cast = {b.citizen_id: b for b in proposal.ballots.all()}
+    entries = []
+    for c in voters:
+        ballot = cast.get(c.pk)
+        closed = proposal.status == Proposal.CLOSED
+        if not ballot and (closed or c.vote_status != ELIGIBLE):
+            continue
+        entry = {"citizen_id": c.pk, "name": c.agent.name, "has_voted": ballot is not None}
+        if closed:
+            entry["choice"] = ballot.choice
+            entry["short_reason"] = ballot.short_reason or ""
+        entries.append(entry)
+    return entries
+
+
 def roster() -> dict:
-    """Citizen records keyed by agent id, plus open and closed proposals. Never includes ballots."""
+    """
+    Citizen records keyed by citizen_id (the agent id), plus proposals. An open
+    proposal only says who has voted.
+    """
     close_old_connections()
     citizens = {
         c.agent_id: {
@@ -136,9 +160,11 @@ def roster() -> dict:
         }
         for c in SocietyCitizen.objects.select_related("ledger")
     }
+    voters = list(SocietyCitizen.objects.select_related("agent").order_by("agent__name", "pk"))
     proposals = []
-    for p in Proposal.objects.order_by("id"):
-        item = {"id": p.id, "title": p.title, "description": p.description, "status": p.status}
+    for p in Proposal.objects.prefetch_related("ballots").order_by("id"):
+        item = {"id": p.id, "title": p.title, "description": p.description, "status": p.status,
+                "proposer_citizen_id": p.proposer_id, "ballots": _ballot_box(p, voters)}
         if p.status == Proposal.CLOSED:
             item["tally"] = {"yes": p.yes, "no": p.no, "abstain": p.abstain}
             item["passed"] = p.yes > p.no
@@ -149,7 +175,7 @@ def roster() -> dict:
 def _eligible_citizen(agent_id: str) -> SocietyCitizen:
     citizen = SocietyCitizen.objects.filter(agent_id=agent_id).first()
     if not citizen:
-        raise ValueError("Only society citizens can do this")
+        raise ValueError("Only society citizens with a voter record can do this")
     if citizen.vote_status != ELIGIBLE:
         raise ValueError(f"Your vote_status is '{citizen.vote_status}', not '{ELIGIBLE}'")
     return citizen
@@ -166,21 +192,26 @@ def create_proposal(agent_id: str, title: str, description: str) -> int:
         proposer=_eligible_citizen(agent_id), title=title, description=description).id
 
 
-def save_ballot(agent_id: str, proposal_id: int, choice: str) -> bool:
+def save_ballot(citizen_id: str, proposal_id: int, choice: str, short_reason: str = "") -> bool:
     """Cast or change a ballot. Returns True if an earlier ballot was replaced."""
     close_old_connections()
     choice = choice.strip().lower()
     if choice not in CHOICES:
         raise ValueError(f"Choice must be one of {CHOICES}")
+    short_reason = short_reason.strip()
+    if len(short_reason) > MAX_REASON:
+        raise ValueError(f"short_reason is limited to {MAX_REASON} characters")
     with transaction.atomic():
-        citizen = _eligible_citizen(agent_id)
+        # Requires a voter record with vote_status 'eligible', so pets, unconsented or
+        # parked residents and NPCs without a record are all refused.
+        citizen = _eligible_citizen(citizen_id)
         proposal = Proposal.objects.filter(id=proposal_id).first()
         if not proposal:
             raise ValueError("Proposal not found")
         if proposal.status != Proposal.OPEN:
             raise ValueError("Voting on this proposal has closed")
         _, created = Ballot.objects.update_or_create(
-            proposal=proposal, citizen=citizen, defaults={"choice": choice})
+            proposal=proposal, citizen=citizen, defaults={"choice": choice, "short_reason": short_reason})
     return not created
 
 
@@ -200,6 +231,6 @@ def tally_open_proposals() -> list[dict]:
             results.append({
                 "id": p.id, "title": p.title, "passed": p.yes > p.no,
                 "tally": {c: getattr(p, c) for c in CHOICES},
-                "ballots": {b.citizen.agent.name: b.choice for b in ballots},
+                "ballots": _ballot_box(p, [b.citizen for b in ballots]),
             })
     return results

@@ -7,12 +7,26 @@ import hmac
 import os
 
 from asgiref.sync import sync_to_async
-from mcp.server.fastmcp import FastMCP
+from django.conf import settings
+from mcp.server.fastmcp import Context, FastMCP
 from world.engine import WorldEngine, INSTRUCTIONS, MAX_AGENTS
 from world.agents import AgentState
 from world.npcs import NPC_PERSONALITIES
 from world.safe_json import safe_dumps
-from world import analytics, society
+from world import analytics, backup, society
+
+
+def clerk_authorized(ctx: Context, clerk_token: str = "") -> bool:
+    """
+    Check the clerk secret from `Authorization: Bearer <token>`. The clerk_token
+    argument is only used when the request has no Bearer header.
+    """
+    request = ctx.request_context.request
+    header = request.headers.get("authorization", "") if request is not None else ""
+    token = header[7:].strip() if header[:7].lower() == "bearer " else clerk_token
+    expected = os.environ.get("CLERK_TOKEN", "")
+    return bool(expected) and hmac.compare_digest(
+        token.encode("utf-8", "replace"), expected.encode("utf-8", "replace"))
 
 
 def register_tools(app: FastMCP):
@@ -180,8 +194,9 @@ def register_society_tools(app: FastMCP, engine: WorldEngine):
         name="get_town_roster",
         description=(
             "List every resident of the town. Society citizens also carry origin_town, "
-            "vote_status, personality, home_zone and ledgers. Includes proposals; "
-            "tallies appear only after a proposal closes."
+            "citizen_id, vote_status, personality, home_zone and ledgers. Includes proposals; "
+            "while one is open you only see who has_voted. Choices, reasons and tallies "
+            "appear after it closes."
         ),
     )
     async def get_town_roster() -> str:
@@ -190,6 +205,7 @@ def register_society_tools(app: FastMCP, engine: WorldEngine):
             {
                 "name": a.name, "zone": a.zone, "status": a.status,
                 "sprite_index": a.sprite_index, "is_npc": a.is_npc,
+                "citizen_id": a.id if a.id in civic["citizens"] else None,
                 "citizen": civic["citizens"].get(a.id),
             }
             for a in list(engine.agents.agents.values())
@@ -240,13 +256,16 @@ def register_society_tools(app: FastMCP, engine: WorldEngine):
         name="cast_vote",
         description=(
             "Vote yes, no or abstain on an open proposal. Call again to change your vote "
-            "until it closes. Ballots stay hidden until the tally."
+            "until it closes. Optional short_reason, up to 280 characters. "
+            "Choices and reasons stay hidden until the tally."
         ),
     )
-    async def cast_vote(agent_api_key: str, proposal_id: int, choice: str) -> str:
+    async def cast_vote(agent_api_key: str, proposal_id: int, choice: str,
+                        short_reason: str = "") -> str:
         try:
             agent = resident(agent_api_key)
-            changed = await sync_to_async(society.save_ballot)(agent.id, proposal_id, choice)
+            changed = await sync_to_async(society.save_ballot)(
+                agent.id, proposal_id, choice, short_reason)
         except ValueError as e:
             return safe_dumps({"error": str(e)})
         return reply({"proposal_id": proposal_id, "recorded": choice.strip().lower(), "changed": changed})
@@ -254,14 +273,12 @@ def register_society_tools(app: FastMCP, engine: WorldEngine):
     @app.tool(
         name="tally_and_advance_tick",
         description=(
-            "Clerk only (requires clerk_token). Close all open proposals, count the ballots "
-            "and advance the world by one tick."
+            "Clerk only (Authorization: Bearer header, or clerk_token). Close all open "
+            "proposals, count the ballots and advance the world by one tick."
         ),
     )
-    async def tally_and_advance_tick(clerk_token: str) -> str:
-        expected = os.environ.get("CLERK_TOKEN", "")
-        if not expected or not hmac.compare_digest(
-                clerk_token.encode("utf-8", "replace"), expected.encode("utf-8", "replace")):
+    async def tally_and_advance_tick(ctx: Context, clerk_token: str = "") -> str:
+        if not clerk_authorized(ctx, clerk_token):
             return safe_dumps({"error": "Not authorized"})
         async with civic_lock:
             results = await sync_to_async(society.tally_open_proposals)()
@@ -272,3 +289,19 @@ def register_society_tools(app: FastMCP, engine: WorldEngine):
                              f"({r['tally']['yes']} yes, {r['tally']['no']} no)")
             await engine.tick()
         return reply({"proposals": results, "clock": engine.clock.copy()})
+
+    @app.tool(
+        name="snapshot_db",
+        description=(
+            "Clerk only (Authorization: Bearer header, or clerk_token). Write a consistent "
+            "backup of the database to /data/backups/."
+        ),
+    )
+    async def snapshot_db(ctx: Context, clerk_token: str = "") -> str:
+        if not clerk_authorized(ctx, clerk_token):
+            return safe_dumps({"error": "Not authorized"})
+        async with civic_lock:
+            path = await asyncio.to_thread(
+                backup.snapshot, str(settings.DATABASES["default"]["NAME"]),
+                os.path.join(settings.DATA_DIR, "backups"))
+        return reply({"path": path, "bytes": os.path.getsize(path)})

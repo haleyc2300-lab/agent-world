@@ -91,6 +91,8 @@ class Ballot(models.Model):
     proposal = models.ForeignKey(Proposal, on_delete=models.CASCADE, related_name="ballots")
     citizen = models.ForeignKey(SocietyCitizen, on_delete=models.CASCADE)
     choice = models.CharField(max_length=10)
+    # Nullable so SQLite adds the column in place, without rebuilding the table of ballots.
+    short_reason = models.CharField(max_length=280, null=True, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
