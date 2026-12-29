@@ -101,3 +101,6 @@ class Ballot(models.Model):
         constraints = [
             models.UniqueConstraint(fields=["proposal", "citizen"], name="one_ballot_per_citizen"),
         ]
+
+
+from world.town_models import *  # noqa: E402,F401,F403  (registers the town tables)

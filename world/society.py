@@ -12,7 +12,8 @@ from django.db.models import F
 from django.utils import timezone
 from pydantic import BaseModel, ConfigDict, Field
 
-from world.models import AgentRecord, Ballot, Ledger, Proposal, SocietyCitizen
+from world.models import AgentRecord, Ballot, CitizenLife, Ledger, Proposal, SocietyCitizen
+from world.town import MINOR_STAGES, AppearanceIn
 
 ELIGIBLE = "eligible"
 CHOICES = ("yes", "no", "abstain")
@@ -51,6 +52,10 @@ class CitizenIn(_Strict):
         default_factory=list,
         description="One-way links: this citizen's view of the target. The target is not changed.",
     )
+    appearance: AppearanceIn | None = Field(
+        None, description="The looks this citizen picked for themselves. Leave out if they "
+                          "have not chosen; they can call set_my_appearance after arriving.")
+    age_years: int | None = Field(None, ge=0, le=120)
 
 
 def build_records(citizens: list[CitizenIn], grid, existing: dict[str, str],
@@ -65,15 +70,22 @@ def build_records(citizens: list[CitizenIn], grid, existing: dict[str, str],
         raise ValueError(f"Batch of {len(citizens)} exceeds remaining capacity of {max(capacity, 0)}")
 
     new_ids: dict[str, str] = {}
+    names: dict[str, str] = {}  # batch key -> the name the citizen is stored under
     for c in citizens:
         key = c.name.lower()
-        if key in existing or key in reserved:
-            raise ValueError(f"Name already taken: {c.name}")
+        name = c.name
+        # A transferring citizen who shares a built-in resident's name keeps their own
+        # record, told apart by where they come from: "Felix (Commonmere)".
+        if key in reserved and c.origin_town:
+            name = f"{c.name} ({c.origin_town})"
+        if name.lower() in existing or name.lower() in reserved:
+            raise ValueError(f"Name already taken: {name}")
         if key in new_ids:
             raise ValueError(f"Duplicate name in batch: {c.name}")
         new_ids[key] = str(uuid.uuid4())
+        names[key] = name
 
-    ids = {**existing, **new_ids}
+    ids = {**existing, **{n.lower(): new_ids[k] for k, n in names.items()}, **new_ids}
     sectors = {s.lower(): s for s in grid.sector_names}
     records = []
     for c in citizens:
@@ -96,13 +108,15 @@ def build_records(citizens: list[CitizenIn], grid, existing: dict[str, str],
         x, y = grid.get_random_position_in_sector(sector)
         records.append({
             "agent": {
-                "id": new_ids[c.name.lower()], "name": c.name, "api_key": secrets.token_urlsafe(24),
+                "id": new_ids[c.name.lower()], "name": names[c.name.lower()], "api_key": secrets.token_urlsafe(24),
                 "x": x, "y": y, "zone": sector, "sprite_index": c.sprite_index,
                 "status": "offline", "memory": list(c.memories),
                 "relationships": scores, "relationship_details": details,
             },
             "citizen": c.model_dump(include={"origin_town", "vote_status", "personality"}),
             "ledgers": c.ledgers.model_dump(),
+            "appearance": c.appearance.model_dump() if c.appearance else None,
+            "age_years": c.age_years,
         })
     return records
 
@@ -178,6 +192,9 @@ def _eligible_citizen(agent_id: str) -> SocietyCitizen:
         raise ValueError("Only society citizens with a voter record can do this")
     if citizen.vote_status != ELIGIBLE:
         raise ValueError(f"Your vote_status is '{citizen.vote_status}', not '{ELIGIBLE}'")
+    life = CitizenLife.objects.filter(citizen=citizen).first()
+    if life and (not life.alive or life.age_stage in MINOR_STAGES):
+        raise ValueError("Only living adults can vote or propose")
     return citizen
 
 

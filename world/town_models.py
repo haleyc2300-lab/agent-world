@@ -1,0 +1,243 @@
+"""
+Town life tables: resources, citizen lives, households, trade, books, wildlife,
+buildings, events, institutions, newcomers and the chronicle.
+
+Columns ending in _json hold JSON text, so plain SQLite clients can read them.
+"""
+from django.db import models
+
+
+def _list():
+    return models.TextField(default="[]", blank=True)
+
+
+def _dict():
+    return models.TextField(default="{}", blank=True)
+
+
+def _text(length=100, **kwargs):
+    kwargs.setdefault("default", "")
+    return models.CharField(max_length=length, blank=True, **kwargs)
+
+
+class TownResources(models.Model):
+    """A single row (id=1). tick_id counts clerk ticks."""
+    tick_id = models.IntegerField(default=0)
+    food = models.IntegerField(default=200)
+    medicine = models.IntegerField(default=40)
+    materials = models.IntegerField(default=300)
+    treasury = models.IntegerField(default=1000)
+    watch_readiness = models.IntegerField(default=50)
+    season = _text(10, default="spring")
+    weather = _text(10, default="clear")
+    temperature_c = models.IntegerField(default=15)
+    holiday_name = _text()
+
+    class Meta:
+        app_label = "world"
+        db_table = "town_resources"
+
+
+class CitizenLife(models.Model):
+    citizen = models.OneToOneField("world.SocietyCitizen", on_delete=models.CASCADE,
+                                   primary_key=True, related_name="life")
+    job_title = _text()
+    shift_zone = _text()
+    school_enrolled = models.BooleanField(default=False)
+    skills_json = _dict()
+    household_id = models.IntegerField(null=True, blank=True)
+    partner_id = _text(255)
+    parent_ids_json = _list()
+    family_links_json = _dict()
+    genetics_json = _dict()
+    age_stage = _text(10, default="adult")
+    birth_tick = models.IntegerField(default=0)
+    alive = models.BooleanField(default=True)
+    cause_of_death = _text(200)
+    health = models.IntegerField(default=90)
+    illness = _text(60)
+    fatigue = models.IntegerField(default=10)
+    fitness_weight = models.FloatField(default=70.0)
+    temp_pref_c = models.IntegerField(default=18)
+    allergies_json = _list()
+    addiction_state_json = _dict()
+    mood_json = _dict()
+    personal_funds = models.IntegerField(default=50)
+    appearance_json = _dict()
+    appearance_chosen_by_self = models.BooleanField(default=False)
+    next_wakeup_at = _text(40)
+    focus_goal = _text(280)
+    # What happened since the last tick; the tick turns it into fitness_weight.
+    pending_nutrition = models.IntegerField(default=0)
+    pending_exercise = models.IntegerField(default=0)
+
+    class Meta:
+        app_label = "world"
+        db_table = "citizen_life"
+
+
+class Marriage(models.Model):
+    marriage_id = models.AutoField(primary_key=True)
+    partner_a_id = _text(255)
+    partner_b_id = _text(255)
+    status = _text(10, default="proposed")
+    vows = _text(1000)
+    shared_name = _text()
+    witness_ids_json = _list()
+    started_tick = models.IntegerField(default=0)
+    ended_tick = models.IntegerField(null=True, blank=True)
+    # Who has agreed to the current step (engagement or wedding).
+    consent_ids_json = _list()
+    # A child one partner has asked for and the other has not yet agreed to.
+    child_request_json = _dict()
+
+    class Meta:
+        app_label = "world"
+        db_table = "marriages"
+
+
+class Household(models.Model):
+    household_id = models.AutoField(primary_key=True)
+    name = _text()
+    home_zone = _text()
+    ownership = _text(10, default="rent")
+    rent_per_tick = models.IntegerField(default=0)
+    member_ids_json = _list()
+    pet_ids_json = _list()
+
+    class Meta:
+        app_label = "world"
+        db_table = "households"
+
+
+class Contract(models.Model):
+    contract_id = models.AutoField(primary_key=True)
+    tick_id = models.IntegerField(default=0)
+    party_a_id = _text(255)
+    party_b_id = _text(255)
+    terms = _text(1000)
+    amount = models.IntegerField(default=0)
+    status = _text(10, default="proposed")
+
+    class Meta:
+        app_label = "world"
+        db_table = "contracts"
+
+
+class ShopItem(models.Model):
+    item_id = models.AutoField(primary_key=True)
+    structure_id = models.IntegerField(null=True, blank=True)
+    category = _text(10)
+    name = _text()
+    allergen_tags_json = _list()
+    nutrition_delta = models.IntegerField(default=0)
+    addiction_risk = models.FloatField(default=0.0)
+    price = models.IntegerField(default=1)
+    stock = models.IntegerField(default=0)
+
+    class Meta:
+        app_label = "world"
+        db_table = "shop_inventory"
+
+
+class Book(models.Model):
+    book_id = models.AutoField(primary_key=True)
+    title = _text(200)
+    author_id = _text(255)
+    topic = _text()
+    summary = _text(1000)
+    holder_id = _text(255)
+    location_structure_id = models.IntegerField(null=True, blank=True)
+    created_tick = models.IntegerField(default=0)
+
+    class Meta:
+        app_label = "world"
+        db_table = "books"
+
+
+class Wildlife(models.Model):
+    wildlife_id = models.AutoField(primary_key=True)
+    species = _text(40)
+    zone = _text()
+    x = models.IntegerField(default=0)
+    y = models.IntegerField(default=0)
+    temperament = _text(20)
+    count = models.IntegerField(default=1)
+    allergen_tag = _text(40)
+
+    class Meta:
+        app_label = "world"
+        db_table = "wildlife"
+
+
+class Structure(models.Model):
+    structure_id = models.AutoField(primary_key=True)
+    name = _text()
+    kind = _text(20)
+    zone = _text()
+    x = models.IntegerField(default=0)
+    y = models.IntegerField(default=0)
+    builder_ids_json = _list()
+    materials_cost = models.IntegerField(default=40)
+    progress_pct = models.IntegerField(default=0)
+    status = _text(20, default="planned")
+    condition_pct = models.IntegerField(default=100)
+    created_tick = models.IntegerField(default=0)
+
+    class Meta:
+        app_label = "world"
+        db_table = "structures"
+
+
+class TownEvent(models.Model):
+    event_id = models.AutoField(primary_key=True)
+    tick_id = models.IntegerField(default=0)
+    title = _text(200)
+    kind = _text(12)
+    zone = _text()
+    host_id = _text(255)
+    rsvp_ids_json = _list()
+    status = _text(10, default="scheduled")
+
+    class Meta:
+        app_label = "world"
+        db_table = "town_events"
+
+
+class Institution(models.Model):
+    institution_id = models.AutoField(primary_key=True)
+    kind = _text(10)
+    name = _text()
+    mandate = _text(1000)
+    holder_ids_json = _list()
+    term_ends_tick = models.IntegerField(null=True, blank=True)
+    budget = models.IntegerField(default=0)
+    rulings_json = _list()
+
+    class Meta:
+        app_label = "world"
+        db_table = "institutions"
+
+
+class Newcomer(models.Model):
+    applicant_id = models.AutoField(primary_key=True)
+    name = _text(50)
+    background = _text(2000)
+    requested_role = _text()
+    appearance_json = _dict()
+    status = _text(10, default="pending")
+
+    class Meta:
+        app_label = "world"
+        db_table = "newcomer_queue"
+
+
+class ChronicleEntry(models.Model):
+    tick_id = models.IntegerField(primary_key=True)
+    headline = _text(200)
+    summary = models.TextField(default="", blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        app_label = "world"
+        db_table = "town_chronicle"

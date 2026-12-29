@@ -61,6 +61,7 @@ class WorldEngine:
         self._broadcast_callback = None
         self._action_timestamps: dict[str, list[float]] = {}
         self.npc_manager = None
+        self.town_view: dict | None = None  # last public town state, for viewers
 
     def initialize_npcs(self, count: int):
         """Spawn built-in NPC agents."""
@@ -253,10 +254,18 @@ class WorldEngine:
             state = self.get_viewer_state()
             await self._broadcast_callback(state)
 
+    async def refresh_town(self):
+        """Re-read the town for viewers and send it to them straight away."""
+        from asgiref.sync import sync_to_async
+        from world import town
+        self.town_view = await sync_to_async(town.public_state)()
+        await self._broadcast_to_viewer()
+
     def get_viewer_state(self) -> dict:
         id_to_name = {a.id: a.name for a in self.agents.agents.values()}
         return {
             "type": "world_state",
+            "town": getattr(self, "town_view", None),
             "clock": self.clock.copy(),
             "agents": [a.to_summary() for a in self.agents.agents.values()
                        if a.status != "offline"],
