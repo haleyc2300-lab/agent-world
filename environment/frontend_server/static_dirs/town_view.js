@@ -54,12 +54,15 @@ function textureFor(scene, key, make) {
   return key;
 }
 
+/** A function from frame number to texture key, painting each pose the first time it is needed. */
 function personTextures(scene, agent) {
   const c = citizen(agent.id), pet = c && c.pet;
   const look = pet ? c.appearance || {} : lookOf(agent);
   const sig = (pet ? 'pet:' : 'person:') + agent.name + JSON.stringify(look);
-  return [0, 1, 2, 3, 4].map(f => textureFor(scene, sig + ':' + f,
-    () => pet ? TownArt.pet(agent.name, f, look) : TownArt.person(look, f)));
+  return frame => {
+    const f = pet && frame > 4 ? 0 : frame;
+    return textureFor(scene, sig + ':' + f, () => pet ? TownArt.pet(agent.name, f, look) : TownArt.person(look, f));
+  };
 }
 
 // ============================================================
@@ -77,7 +80,15 @@ class TownScene extends Phaser.Scene {
     this.trees = [];
     this.amenities = {};
     this.sunShadows = [];
+    this.sun = { lean: 0, length: 1, strength: 1 };
+    this.dressing = [];
+    this.laundry = [];
+    this.seats = [];
+    this.critters = [];
+    this.wet = 0;
     textureFor(this, 'softshadow', () => TownArt.softShadow());
+    textureFor(this, 'dapple', () => TownArt.dapple());
+    for (const kind of ['smoke', 'leaf', 'butterfly', 'bird', 'puddle']) textureFor(this, kind, () => TownArt.fleck(kind));
     this.center = { x: 68 * TILE, y: 44 * TILE };
 
     const ground = this.textures.createCanvas('ground', WORLD_W / 2, WORLD_H / 2);
@@ -86,6 +97,8 @@ class TownScene extends Phaser.Scene {
     this.ripples = this.add.graphics().setDepth(DEPTH.water);
     this.festive = this.add.graphics().setDepth(DEPTH.glow);
     this.bunting = this.add.graphics().setDepth(DEPTH.shade - 1);
+    this.puddles = this.makePuddles();
+    this.warmth = this.add.rectangle(0, 0, WORLD_W, WORLD_H, 0, 0).setOrigin(0).setDepth(DEPTH.shade - 0.5);
     this.shade = this.add.rectangle(0, 0, WORLD_W, WORLD_H, 0x10153a, 0).setOrigin(0).setDepth(DEPTH.shade);
     this.lamps = [[47, 41], [47, 51], [58, 34], [72, 35], [96, 34], [50, 55], [70, 58], [88, 58], [34, 45], [110, 30]].map(([x, y]) => {
       this.add.rectangle(x * TILE, y * TILE, 6, 44, 0x4a3b2e).setOrigin(0.5, 1).setDepth(DEPTH.world + y * TILE);
@@ -95,6 +108,8 @@ class TownScene extends Phaser.Scene {
 
     this.setSeason('spring');
     this.plantTrees();
+    this.time.addEvent({ delay: 9000, loop: true, callback: () => this.sharePost() });
+    this.time.addEvent({ delay: 45000, loop: true, callback: () => this.fetchPosts() });
 
     const cam = this.cameras.main;
     cam.setBounds(0, 0, WORLD_W, WORLD_H);
@@ -136,10 +151,31 @@ class TownScene extends Phaser.Scene {
   setSeason(season) {
     if (season === this.season) return;
     this.season = season;
-    TownArt.terrain(this.ground.getCanvas(), season);
-    this.ground.refresh();
+    this.paintGround();
     for (const t of this.trees) t.setTexture(this.treeKey(t.getData('variant')));
+  }
+
+  /** The ground is one painting: repainted when the season or the set of doorways changes. */
+  paintGround() {
+    const doors = (town().structures || []).filter(s => s.progress_pct >= 100 && !['bridge', 'garden', 'monument'].includes(s.kind))
+      .map(s => { const d = TownArt.doorOffset(s.kind); return [s.x * TILE + d.x, s.y * TILE - d.y]; });
+    const signature = this.season + JSON.stringify(doors);
+    if (signature === this.groundSignature) return;
+    this.groundSignature = signature;
+    TownArt.terrain(this.ground.getCanvas(), this.season, doors);
+    this.ground.refresh();
     drawMinimapBase();
+  }
+
+  /** Puddles sit at fixed low spots along the paths and only show around rain. */
+  makePuddles() {
+    const random = TownArt.rng('puddles');
+    return TownArt.PATHS.flatMap(([a, c, b]) => [0.3 + random() * 0.15, 0.65 + random() * 0.2].map(t => {
+      const u = 1 - t;
+      const x = (u * u * a[0] + 2 * u * t * c[0] + t * t * b[0]) * TILE + (random() - 0.5) * 30;
+      const y = (u * u * a[1] + 2 * u * t * c[1] + t * t * b[1]) * TILE + (random() - 0.5) * 20;
+      return this.add.image(x, y, 'puddle').setScale(0.55 + random() * 0.6).setDepth(DEPTH.water).setAlpha(0);
+    }));
   }
 
   treeKey(variant) {
@@ -160,19 +196,26 @@ class TownScene extends Phaser.Scene {
     for (const [x, y] of spots.sort((a, b) => a[1] - b[1])) {
       if (Math.hypot(x - TownArt.POND.x, y - TownArt.POND.y) < 6) continue;
       const variant = Math.floor(random() * 3), scale = 0.75 + random() * 0.45;
-      const shadow = this.shadow(x * TILE, y * TILE, 90 * scale, 34 * scale);
+      this.shadow(x * TILE, y * TILE, 150 * scale, 66 * scale, true, 'dapple');
       const tree = this.add.image(x * TILE, y * TILE + 6, this.treeKey(variant))
         .setOrigin(0.5, 0.92).setScale(scale).setDepth(DEPTH.world + y * TILE);
-      tree.setData({ variant, phase: random() * 6.28, shadow });
+      tree.setData({ variant, phase: random() * 6.28 });
       this.trees.push(tree);
     }
   }
 
-  /** A soft contact shadow that leans away from the sun. */
-  shadow(x, y, w, h, lean = true) {
-    const image = this.add.image(x, y, 'softshadow').setDisplaySize(w, h).setDepth(DEPTH.shadow);
-    if (lean) this.sunShadows.push({ image, x, w, h });
+  /** A contact shadow; those that lean are stretched along the sun's angle. */
+  shadow(x, y, w, h, lean = true, key = 'softshadow') {
+    const image = this.add.image(x, y, key).setDisplaySize(w, h).setDepth(DEPTH.shadow);
+    if (lean) { const s = { image, x, y, w, h }; this.sunShadows.push(s); this.castShadow(s); }
     return image;
+  }
+
+  /** One sun for everything: west-leaning in the morning, east in the evening, longer in winter. */
+  castShadow(s) {
+    const { lean, length, strength } = this.sun, reach = Math.abs(lean) * length;
+    s.image.setDisplaySize(s.w * (1 + reach * 0.6), s.h * (0.85 + length * 0.15))
+      .setPosition(s.x + lean * length * s.w * 0.3, s.y + (length - 1) * s.h * 0.16).setAlpha(strength);
   }
 
   // ---------- community spaces ----------
@@ -181,9 +224,24 @@ class TownScene extends Phaser.Scene {
       if (this.amenities[a.key]) { this.amenities[a.key].data = a; continue; }
       const { x, y } = tilePx(a.x, a.y);
       const flat = a.key === 'sports_field' || a.key === 'miso_sunbeam';
+      // The porch deck lies behind whoever is on it; its posts and roof go in front.
+      const depth = flat ? DEPTH.decor : DEPTH.world + y - (a.key === 'porch_chairs' ? 60 : 6);
       const image = this.add.image(x, y, textureFor(this, 'amenity-' + a.key, () => TownArt.amenity(a.key)))
-        .setOrigin(0.5, flat ? 0.75 : 1).setDepth(flat ? DEPTH.decor : DEPTH.world + y - 6);
+        .setOrigin(0.5, flat ? 0.75 : 1).setDepth(depth);
+      if (a.key === 'porch_chairs') {
+        this.add.image(x, y, textureFor(this, 'porch-front', () => TownArt.porchFront())).setOrigin(0.5, 1).setDepth(DEPTH.world + y + 2);
+      }
       if (!flat) this.shadow(x, y - 4, image.width * 1.1, 30);
+      if (a.key === 'memorial_bench') { // a tree to sit under
+        this.add.image(x + 26, y - 34, this.treeKey(0)).setOrigin(0.5, 0.92).setScale(1.3).setDepth(DEPTH.world + y - 34);
+        this.shadow(x + 8, y - 6, 230, 100, true, 'dapple');
+      }
+      const seat = (dx, dy, rank = depth) => this.seats.push({ key: a.key, x: x + dx, y: y + dy, depth: rank + 1, by: null });
+      if (a.key === 'porch_chairs') { seat(-43, -30); seat(17, -30); }
+      if (a.key === 'window_seat') seat(0, -20);
+      if (a.key === 'memorial_bench') { seat(-38, -8); seat(38, -8); }
+      if (a.key === 'fast_lane_bench') { seat(-36, -16); seat(36, -16); }
+      if (a.key === 'haley_chair') seat(10, -10);
       const label = this.label(x, y + 14, a.name, '#fff3d0').setFontSize(12).setVisible(false);
       const entry = this.amenities[a.key] = { data: a, image, label };
       image.setInteractive({ useHandCursor: true });
@@ -197,6 +255,81 @@ class TownScene extends Phaser.Scene {
           .setOrigin(0.56, 1).setDepth(DEPTH.glow - 1).setBlendMode('ADD');
       }
     }
+    this.clearTrees();
+  }
+
+  /** Hide trees that would cover a building or a sitting spot, including ones planned in a grove. */
+  clearTrees() {
+    const list = town().structures || [], spots = town().amenities || [];
+    for (const t of this.trees) {
+      const x = t.x / TILE, y = (t.y - 6) / TILE;
+      t.setVisible(!list.some(s => Math.abs(x - s.x) < TownArt.size(s.kind).w / TILE / 2 + 2 && y > s.y - TownArt.size(s.kind).h / TILE - 1 && y < s.y + 4)
+        && !spots.some(a => Math.abs(x - a.x) < 4 && y > a.y - 1 && y < a.y + 6));
+    }
+  }
+
+  // ---------- small things around the buildings ----------
+  syncDressing() {
+    const list = (town().structures || []).filter(s => s.progress_pct >= 100);
+    const signature = list.map(s => [s.structure_id, s.x, s.y, s.kind]).join(';');
+    if (signature === this.dressingSignature) return;
+    this.dressingSignature = signature;
+    for (const part of this.dressing) part.destroy();
+    this.sunShadows = this.sunShadows.filter(s => !this.dressing.includes(s.image));
+    for (const line of this.laundry) line.g.destroy();
+    this.dressing = []; this.laundry = [];
+    this.seats = this.seats.filter(seat => !seat.key.startsWith('steps-'));
+    const place = (key, x, y, text) => {
+      const image = this.add.image(x, y, textureFor(this, 'prop-' + key + (text || []).join(), () => TownArt.prop(key, text)))
+        .setOrigin(0.5, 1).setDepth(DEPTH.world + y);
+      this.dressing.push(image, this.shadow(x, y - 3, image.width * 1.1, 18));
+    };
+    for (const s of list) {
+      const x = s.x * TILE, y = s.y * TILE, half = TownArt.size(s.kind).w / 2;
+      const clear = reach => !list.some(o => o !== s && o.x > s.x && (o.x - s.x) * TILE < reach && Math.abs(o.y - s.y) < 6);
+      if (s.kind === 'house') {
+        const door = TownArt.doorOffset(s.kind);
+        this.seats.push({ key: 'steps-' + s.structure_id, x: x + door.x, y: y - 2, depth: DEPTH.world + y, by: null, near: 80 });
+        place('fence', x - half - 34, y + 10);
+        if (clear(half + 250)) {
+          this.laundry.push({ g: this.add.graphics().setDepth(DEPTH.world + y - 8), x: x + half + 14, y: y - 8, seed: s.structure_id });
+        }
+      }
+      if (s.kind === 'grocery') {
+        place('chalkboard', x - half - 6, y + 14, ['FRESH', 'bread 2', 'apples', 'today']);
+        place('crates', x + half - 4, y + 22);
+      }
+      if (/cafe/i.test(s.name)) {
+        place('chalkboard', x - half - 4, y + 16, ['CAFE', 'soup', 'bread', 'coffee']);
+        place('crates', x + half + 12, y + 8);
+      }
+      if (/pub|crown/i.test(s.name)) { place('barrel', x - half + 4, y + 16); place('barrel', x - half - 30, y + 8); }
+      if (s.kind === 'workshop' || /supply/i.test(s.name)) place('sawhorses', x + half + 48, y + 16);
+    }
+  }
+
+  /** Washing on the line, stirring with the wind. */
+  drawLaundry(time, windy) {
+    const view = this.cameras.main.worldView;
+    for (const { g, x, y, seed } of this.laundry) {
+      if (x > view.right || x + 140 < view.x || y - 90 > view.bottom || y < view.y) continue;
+      g.clear();
+      g.fillStyle(0x1d2a14, 0.18); g.fillEllipse(x + 68, y, 140, 12);
+      g.fillStyle(0x8a5f3b); g.fillRect(x, y - 74, 6, 74); g.fillRect(x + 130, y - 74, 6, 74);
+      const sag = t => y - 70 + Math.sin(Math.PI * t) * 9;
+      g.lineStyle(1.5, 0x3a2c20); g.beginPath(); g.moveTo(x + 3, sag(0));
+      for (let i = 1; i <= 10; i++) g.lineTo(x + 3 + i * 13, sag(i / 10));
+      g.strokePath();
+      const colors = [0xf4f1ea, 0xc65f54, 0x4f7cac, 0xe8c24a, 0x8c6a9a];
+      for (let i = 0; i < 4; i++) {
+        const t = 0.1 + i * 0.22, left = x + 3 + t * 130, w = i % 2 ? 17 : 23, h = i % 2 ? 36 : 27;
+        const blow = Math.sin(time / (windy ? 260 : 800) + i + seed) * (windy ? 11 : 3);
+        g.fillStyle(colors[(i + seed) % colors.length]);
+        g.fillPoints([{ x: left, y: sag(t) }, { x: left + w, y: sag(t + w / 130) },
+          { x: left + w + blow, y: sag(t + w / 130) + h - Math.abs(blow) * 0.3 }, { x: left + blow, y: sag(t) + h - Math.abs(blow) * 0.3 }], true);
+        g.fillStyle(0x6e4a2e); g.fillRect(left + 1, sag(t) - 3, 3, 7); g.fillRect(left + w - 4, sag(t + w / 130) - 3, 3, 7);
+      }
+    }
   }
 
   /** Flags strung between neighbouring buildings while a festival or town event is on. */
@@ -208,20 +341,31 @@ class TownScene extends Phaser.Scene {
     const signature = on + done.map(s => s.structure_id).join();
     if (signature === this.buntingSignature) return;
     this.buntingSignature = signature;
-    const g = this.bunting; g.clear();
+    this.buntingSpans = [];
+    this.bunting.clear();
     if (!on) return;
-    const colors = [0xe9605a, 0xf2c14a, 0x5aa9c9, 0x8cbf5a, 0xd58ac0];
     for (const a of done) {
       const b = done.filter(s => s.x > a.x && s.x - a.x < 18 && Math.abs(s.y - a.y) < 8).sort((p, q) => p.x - q.x)[0];
       if (!b) continue;
       const end = (s, side) => ({ x: s.x * TILE + side * TownArt.size(s.kind).w * 0.4, y: tilePx(s.x, s.y).y - TownArt.size(s.kind).h * 0.55 });
-      const p = end(a, 1), q = end(b, -1), n = Math.max(6, Math.round(Math.hypot(q.x - p.x, q.y - p.y) / 22));
+      this.buntingSpans.push([end(a, 1), end(b, -1)]);
+    }
+  }
+
+  drawBunting(time) {
+    if (!this.buntingSpans || !this.buntingSpans.length) return;
+    const g = this.bunting; g.clear();
+    const colors = [0xe9605a, 0xf2c14a, 0x5aa9c9, 0x8cbf5a, 0xd58ac0];
+    for (const [p, q] of this.buntingSpans) {
+      const n = Math.max(6, Math.round(Math.hypot(q.x - p.x, q.y - p.y) / 22));
       let last = p;
       for (let i = 1; i <= n; i++) {
-        const t = i / n, x = p.x + (q.x - p.x) * t, y = p.y + (q.y - p.y) * t + Math.sin(Math.PI * t) * 34;
+        const t = i / n, x = p.x + (q.x - p.x) * t;
+        const y = p.y + (q.y - p.y) * t + Math.sin(Math.PI * t) * (34 + Math.sin(time / 900 + p.x) * 3);
         g.lineStyle(2, 0x3a2c20, 0.85); g.lineBetween(last.x, last.y, x, y);
         const mx = (last.x + x) / 2, my = (last.y + y) / 2;
-        g.fillStyle(colors[i % colors.length], 1); g.fillTriangle(mx - 8, my, mx + 8, my, mx, my + 18);
+        g.fillStyle(colors[i % colors.length], 1);
+        g.fillTriangle(mx - 8, my, mx + 8, my, mx + Math.sin(time / 420 + i) * 4, my + 18);
         last = { x, y };
       }
     }
@@ -230,31 +374,38 @@ class TownScene extends Phaser.Scene {
   // ---------- structures ----------
   syncStructures() {
     const list = town().structures || [];
-    for (const t of this.trees) {
-      const x = t.x / TILE, y = (t.y - 6) / TILE;
-      // Hide trees that would cover a building, including one planned in a grove.
-      t.setVisible(!list.some(s => Math.abs(x - s.x) < TownArt.size(s.kind).w / TILE / 2 + 2 && y > s.y - TownArt.size(s.kind).h / TILE - 1 && y < s.y + 4));
-    }
+    this.clearTrees();
+    this.paintGround();
+    this.syncDressing();
     const agentsById = Object.fromEntries((worldState.all_agents || []).map(a => [a.id, a]));
     for (const s of list) {
       const sig = [s.kind, s.x, s.y, s.progress_pct, s.status, s.condition_pct < 40, (s.builder_ids || []).join()].join('|');
       let b = this.buildings[s.structure_id];
       if (b && b.sig === sig) continue;
       if (b) this.dropBuilding(s.structure_id);
-      b = this.buildings[s.structure_id] = { sig, parts: [], hammers: [] };
+      b = this.buildings[s.structure_id] = { sig, parts: [], smoke: [] };
       const x = s.x * TILE, y = s.y * TILE, size = TownArt.size(s.kind);
       const add = part => { b.parts.push(part); return part; };
       const flat = ['bridge', 'garden'].includes(s.kind);
-      const depth = flat ? DEPTH.decor : DEPTH.world + y - 24;
+      const depth = flat ? DEPTH.decor : DEPTH.world + y - 8;
       if (!flat) add(this.shadow(x, y - 4, size.w * 1.3, 66));
 
       if (s.progress_pct >= 100) {
         const image = add(this.add.image(x, y, textureFor(this, `b-${s.structure_id}-${s.kind}`, () => TownArt.building(s))).setOrigin(0.5, 1).setDepth(depth));
+        Object.assign(b, { image, x, y, w: size.w, h: size.h, flat });
+        const chimney = TownArt.chimney(s.kind);
+        if (chimney) {
+          b.chimney = { x: x - size.w / 2 + chimney.x, y: y - size.h + chimney.y };
+          for (let i = 0; i < 5; i++) b.smoke.push(add(this.add.image(b.chimney.x, b.chimney.y, 'smoke').setDepth(depth + 0.5)));
+        }
         if (s.status === 'damaged') {
           image.setTint(0xb0a49a);
           add(this.label(x, y - size.h - 6, `${s.name} · damaged`, '#ffd0c4'));
         }
-        b.glow = add(this.add.image(x, y, textureFor(this, 'glow-' + s.kind, () => TownArt.glow(s.kind))).setOrigin(0.5, 1).setDepth(DEPTH.glow).setBlendMode('ADD').setAlpha(0));
+        if (!flat) {
+          b.lit = add(this.add.image(x, y, textureFor(this, `lit-${s.structure_id}-${s.kind}`, () => TownArt.lit(s))).setOrigin(0.5, 1).setDepth(depth + 0.2).setAlpha(0));
+          b.glow = add(this.add.image(x, y, textureFor(this, 'glow-' + s.kind, () => TownArt.glow(s.kind))).setOrigin(0.5, 1).setDepth(DEPTH.glow).setBlendMode('ADD').setAlpha(0));
+        }
       } else {
         const key = textureFor(this, `site-${s.structure_id}-${s.progress_pct}`, () => TownArt.site(s));
         add(this.add.image(x, y + 8, key).setOrigin(0.5, 1).setDepth(depth));
@@ -269,7 +420,7 @@ class TownScene extends Phaser.Scene {
           const agent = agentsById[id];
           if (!agent) return;
           const bx = x - size.w / 2 + 30 + i * (size.w - 60) / 3, by = y - 30 - (i % 2) * 44;
-          add(this.add.image(bx, by, personTextures(this, agent)[0]).setOrigin(0.5, 1).setScale(scaleOf(citizen(id)) * 0.85).setDepth(depth + 1));
+          add(this.add.image(bx, by, personTextures(this, agent)(0)).setOrigin(0.5, 1).setScale(scaleOf(citizen(id)) * 0.85).setDepth(depth + 1));
           const hammer = add(this.add.container(bx + 18, by - 26).setDepth(depth + 2));
           hammer.add([this.add.rectangle(0, -9, 4, 22, 0x8a5a36), this.add.rectangle(0, -21, 18, 9, 0x6b7078)]);
           this.tweens.add({ targets: hammer, angle: { from: -40, to: 55 }, duration: 320, yoyo: true, repeat: -1, delay: i * 130 });
@@ -332,15 +483,19 @@ class TownScene extends Phaser.Scene {
       if (n > 1) { pos.x += (n % 2 ? -1 : 1) * Math.ceil((n - 1) / 2) * 76; pos.y += (n % 2) * 10; }
       let p = this.people[agent.id];
       if (!p) {
+        const random = TownArt.rng(agent.name), textures = personTextures(this, agent);
         p = this.people[agent.id] = {
-          x: pos.x, y: pos.y, phase: TownArt.rng(agent.name)() * 6.28, bubble: null, lastAction: null,
+          x: pos.x, y: pos.y, homeX: pos.x, homeY: pos.y, tx: pos.x, ty: pos.y, stride: 0, path: null, seat: null,
+          phase: random() * 6.28, speed: 62 + random() * 46, bubble: null, lastAction: null, talkUntil: 0, listenUntil: 0,
           shadow: this.shadow(pos.x, pos.y, 46, 18, false),
           ring: this.add.ellipse(pos.x, pos.y, 52, 24).setStrokeStyle(3, 0xffd45a).setVisible(false).setDepth(DEPTH.shadow + 1),
-          sprite: this.add.image(pos.x, pos.y, personTextures(this, agent)[0]).setOrigin(0.5, 0.94),
+          sprite: this.add.image(pos.x, pos.y, textures(0)).setOrigin(0.5, 0.94),
           plate: this.add.image(pos.x, pos.y, '__DEFAULT').setOrigin(0.5, 0).setScale(0.5).setDepth(DEPTH.plate),
         };
         p.sprite.setInteractive({ useHandCursor: true }).setData('agent', agent.id);
       }
+      p.name = agent.name;
+      p.pet = !!(c && c.pet);
       p.textures = personTextures(this, agent);
       p.scale = scaleOf(c);
       p.shadow.setDisplaySize(160 * p.scale, 56 * p.scale);
@@ -348,35 +503,150 @@ class TownScene extends Phaser.Scene {
       const away = agent.status === 'offline';
       p.sprite.setAlpha(away ? 0.78 : 1); p.plate.setAlpha(away ? 0.85 : 1);
       p.ring.setVisible(agent.id === selectedAgent);
-      p.tx = pos.x; p.ty = pos.y;
+      p.homeX = pos.x; p.homeY = pos.y;
       p.row = (n - 1) % 3; // stagger nameplates of neighbours
-
-      const act = agent.current_action || '';
+    }
+    for (const id of Object.keys(this.people)) {
+      if (seen.has(id)) continue;
+      const p = this.people[id];
+      if (p.seat) p.seat.by = null;
+      for (const part of [p.sprite, p.shadow, p.ring, p.plate, p.bubble]) if (part) part.destroy();
+      delete this.people[id];
+    }
+    this.takeSeats();
+    for (const agent of list) {
+      const p = this.people[agent.id], act = agent.current_action || '';
       if (act.startsWith('saying: "') && act !== p.lastAction) {
         p.lastAction = act;
         this.showSpeechBubble(agent.id, act.slice(9, -1));
       }
     }
-    for (const id of Object.keys(this.people)) {
-      if (seen.has(id)) continue;
-      const p = this.people[id];
-      for (const part of [p.sprite, p.shadow, p.ring, p.plate, p.bubble]) if (part) part.destroy();
-      delete this.people[id];
+  }
+
+  /** Anyone resting beside a chair, bench, window seat or porch step sits down on it. */
+  takeSeats() {
+    for (const [id, p] of Object.entries(this.people)) {
+      if (p.seat && (p.seat.home !== p.homeX + ',' + p.homeY || !this.seats.includes(p.seat))) { p.seat.by = null; p.seat = null; }
+      if (p.seat || p.pet) continue;
+      let best = null, reach = Infinity;
+      for (const seat of this.seats) {
+        if (seat.by && seat.by !== id && this.people[seat.by]?.seat === seat) continue;
+        if (seat.key === 'haley_chair' && !/haley/i.test(p.name)) continue; // the chair with the jersey is hers
+        const d = Math.hypot(seat.x - p.homeX, seat.y - p.homeY);
+        if (d < Math.min(reach, seat.near || 112)) { best = seat; reach = d; }
+      }
+      if (best) { p.seat = best; best.by = id; best.home = p.homeX + ',' + p.homeY; }
+    }
+    for (const p of Object.values(this.people)) {
+      const tx = p.seat ? p.seat.x : p.homeX, ty = p.seat ? p.seat.y : p.homeY;
+      if (tx !== p.tx || ty !== p.ty) this.walkTo(p, tx, ty);
     }
   }
 
-  showSpeechBubble(id, text) {
+  /** A gently bowed route from where someone is now to where they are going. */
+  walkTo(p, tx, ty) {
+    const dx = tx - p.x, dy = ty - p.y, length = Math.hypot(dx, dy);
+    p.tx = tx; p.ty = ty;
+    if (length < 2) { p.x = tx; p.y = ty; p.path = null; return; }
+    const bow = (Math.random() - 0.5) * Math.min(length * 0.4, 130);
+    p.path = {
+      x0: p.x, y0: p.y, cx: p.x + dx / 2 - dy / length * bow, cy: p.y + dy / 2 + dx / length * bow, t: 0,
+      seconds: Phaser.Math.Clamp(length / (p.speed * (0.85 + Math.random() * 0.3)), 0.5, 9),
+    };
+  }
+
+  /** Move one person along their route and pick the pose: walking, sitting, talking or listening. */
+  animatePerson(p, time, delta) {
+    let walking = false, heading = 0;
+    if (p.path) {
+      const path = p.path;
+      path.t = Math.min(1, path.t + delta / 1000 / path.seconds);
+      // ease in and out, with a little unevenness in the pace
+      const t = path.t, e = 0.5 * t + 0.5 * t * t * (3 - 2 * t) + Math.sin(t * Math.PI * 3) * 0.012 * Math.sin(p.phase), u = 1 - e;
+      const x = u * u * path.x0 + 2 * u * e * path.cx + e * e * p.tx, y = u * u * path.y0 + 2 * u * e * path.cy + e * e * p.ty;
+      heading = x - p.x;
+      p.stride += Math.hypot(x - p.x, y - p.y);
+      p.x = x; p.y = y;
+      walking = path.t < 1;
+      if (!walking) { p.path = null; p.x = p.tx; p.y = p.ty; }
+    }
+    const now = this.time.now, sitting = !walking && !!p.seat;
+    let frame = 0, facing = p.facing || 1;
+    if (walking) {
+      frame = [3, 1, 3, 0, 4, 2, 4, 0][Math.floor(p.stride / 9) % 8];
+      if (Math.abs(heading) > 0.3) facing = heading < 0 ? -1 : 1;
+    } else if (now < p.talkUntil) {
+      if (p.partner) facing = p.partner.x < p.x ? -1 : 1;
+      const beat = Math.floor((time + p.phase * 200) / 430) % 4;
+      frame = sitting ? [8, 12, 8, 9][beat] : [6, 11, 10, 7][beat];
+    } else if (now < p.listenUntil && p.partner) {
+      facing = p.partner.x < p.x ? -1 : 1;
+      const nodding = (time + p.phase * 700) % 1900 < 260;
+      frame = sitting ? (nodding ? 9 : 12) : (nodding ? 7 : 11);
+    } else {
+      facing = 1;
+      if (sitting) frame = 5;
+    }
+    p.facing = facing;
+    const bob = walking ? Math.abs(Math.sin(p.stride / 18 * Math.PI)) * 2.5 : 0;
+    const breath = walking ? 1 : 1 + Math.sin(time / 650 + p.phase) * 0.014;
+    p.sprite.setTexture(p.textures(frame));
+    p.sprite.setPosition(p.x, p.y - bob).setScale(facing * p.scale, p.scale * breath)
+      .setAngle(walking ? Math.sin(p.stride / 18 * Math.PI) * 1.6 : 0).setDepth(sitting ? p.seat.depth : DEPTH.world + p.y);
+    p.shadow.setPosition(p.x, p.y);
+    p.ring.setPosition(p.x, p.y);
+    const plate = Phaser.Math.Clamp(0.45 / currentZoom, 0.5, 1); // readable zoomed out
+    p.plate.setScale(plate).setPosition(p.x, p.y + 3 + p.row * 31 * plate);
+    if (p.bubble) p.bubble.setPosition(p.x, p.y - 86);
+  }
+
+  /** A line of speech, or with post set, something from the town's social feed. */
+  showSpeechBubble(id, text, post = false) {
     const p = this.people[id];
     if (!p) return;
     if (p.bubble) p.bubble.destroy();
-    const short = text.length > 120 ? text.slice(0, 120) + '…' : text;
-    const txt = this.add.text(0, -16, short, { fontFamily: 'sans-serif', fontSize: '13px', color: '#2a2018', wordWrap: { width: 260 } })
+    const short = text.length > 72 ? text.slice(0, 70).trimEnd() + '…' : text;
+    const txt = this.add.text(0, -16, short, { fontFamily: 'sans-serif', fontSize: '13px', fontStyle: post ? 'italic' : 'normal', color: '#2a2018', wordWrap: { width: 220 } })
       .setOrigin(0.5, 1).setResolution(2);
     const w = txt.width + 22, h = txt.height + 16;
     const bg = this.add.graphics();
-    bg.fillStyle(0xfffaf0, 0.96); bg.fillRoundedRect(-w / 2, -h - 8, w, h, 12); bg.fillTriangle(-6, -9, 6, -9, 0, 1);
+    const fill = post ? 0xe4f1fb : 0xfffaf0;
+    bg.fillStyle(fill, 0.95); bg.fillRoundedRect(-w / 2, -h - 8, w, h, 12);
+    if (post) { bg.fillCircle(-4, -4, 4); bg.fillCircle(1, 3, 2.5); } else bg.fillTriangle(-6, -9, 6, -9, 0, 1);
     const bubble = p.bubble = this.add.container(p.x, p.y - 86, [bg, txt]).setDepth(DEPTH.bubble);
-    this.tweens.add({ targets: bubble, alpha: 0, delay: 6000, duration: 1500, onComplete: () => { bubble.destroy(); if (p.bubble === bubble) p.bubble = null; } });
+    this.tweens.add({ targets: bubble, alpha: 0, delay: 4500, duration: 1500, onComplete: () => { bubble.destroy(); if (p.bubble === bubble) p.bubble = null; } });
+    if (!post) this.converse(p);
+  }
+
+  /** The speaker turns to whoever is closest, and those nearby turn to listen. */
+  converse(speaker) {
+    const nearby = Object.values(this.people).filter(q => q !== speaker && !q.pet)
+      .map(q => ({ q, d: Math.hypot(q.tx - speaker.tx, q.ty - speaker.ty) })).filter(o => o.d < 7 * TILE).sort((a, b) => a.d - b.d).slice(0, 3);
+    speaker.talkUntil = this.time.now + 5000;
+    speaker.partner = nearby.length ? nearby[0].q : null;
+    for (const { q } of nearby) { q.partner = speaker; q.listenUntil = this.time.now + 5500; }
+  }
+
+  // ---------- the social feed, shown as bubbles ----------
+  /** The same public feed every resident's drawer shows. */
+  async fetchPosts() {
+    const someone = Object.keys(town().citizens)[0];
+    if (!someone || document.hidden) return;
+    this.fetchedPosts = true;
+    try {
+      const response = await fetch(`/api/residents/${encodeURIComponent(someone)}/dossier/`);
+      if (!response.ok) return;
+      this.shownPosts = this.shownPosts || new Set();
+      this.posts = (await response.json()).social_feed.slice(0, 8).filter(post => !this.shownPosts.has(post.post_id)).reverse();
+    } catch (e) { /* the next round will try again */ }
+  }
+
+  sharePost() {
+    const post = this.posts && this.posts.shift();
+    if (!post) return;
+    this.shownPosts.add(post.post_id);
+    const p = this.people[post.author_id];
+    if (p && !p.bubble) this.showSpeechBubble(post.author_id, post.body, true);
   }
 
   selectAgent(id) {
@@ -404,25 +674,14 @@ class TownScene extends Phaser.Scene {
     for (const t of this.trees) t.angle = Math.sin(time / (windy ? 420 : 900) + t.getData('phase')) * sway;
 
     this.drawRipples(time);
+    this.drawLaundry(time, windy);
+    this.drawBunting(time);
+    this.driftSmoke(time, windy);
+    this.animateCritters(time, delta);
+    this.updatePuddles(delta);
 
-    for (const p of Object.values(this.people)) {
-      const dx = p.tx - p.x, dy = p.ty - p.y, distance = Math.hypot(dx, dy);
-      const walking = distance > 1.5;
-      if (walking) {
-        const move = Math.min(distance, Math.max(90, distance * 1.2) * delta / 1000);
-        p.x += dx / distance * move; p.y += dy / distance * move;
-      }
-      const bob = walking ? Math.abs(Math.sin(time / (95 * 4) * Math.PI)) * 3.5 : 0;
-      const breath = walking ? 1 : 1 + Math.sin(time / 650 + p.phase) * 0.014;
-      p.sprite.setTexture(p.textures[walking ? [3, 1, 3, 0, 4, 2, 4, 0][Math.floor(time / 95) % 8] : 0]);
-      p.sprite.setPosition(p.x, p.y - bob).setScale(walking && dx < -4 ? -p.scale : p.scale, p.scale * breath)
-        .setAngle(walking ? Math.sin(time / 120) * 2 : 0).setDepth(DEPTH.world + p.y);
-      p.shadow.setPosition(p.x, p.y);
-      p.ring.setPosition(p.x, p.y);
-      const plate = Phaser.Math.Clamp(0.45 / currentZoom, 0.5, 1); // readable zoomed out
-      p.plate.setScale(plate).setPosition(p.x, p.y + 3 + p.row * 31 * plate);
-      if (p.bubble) p.bubble.setPosition(p.x, p.y - 86);
-    }
+    for (const p of Object.values(this.people)) this.animatePerson(p, time, delta);
+    this.fadeRooflines(delta);
 
     for (const a of Object.values(this.animals)) {
       a.x += (a.tx - a.x) * Math.min(1, delta / 1500);
@@ -450,6 +709,14 @@ class TownScene extends Phaser.Scene {
       const x = (POND.x + Math.sin(i * 2.4) * POND.rx * 0.55) * TILE, y = (POND.y + Math.cos(i * 1.7) * POND.ry * 0.5) * TILE;
       g.lineStyle(2, 0xffffff, 0.55 * (1 - t)); g.strokeEllipse(x, y, 12 + t * 50, 5 + t * 20);
     }
+    // the bank trees, mirrored and wavering
+    for (let i = 0; i < 6; i++) {
+      const x = (POND.x - POND.rx * 0.6 + i * POND.rx * 0.24) * TILE, top = (POND.y - POND.ry * (0.72 - (i % 2) * 0.12)) * TILE;
+      for (let k = 0; k < 6; k++) {
+        g.fillStyle(0x1f4a38, 0.26 - k * 0.035);
+        g.fillEllipse(x + Math.sin(time / 600 + k * 1.3 + i) * (1 + k), top + k * 7, 30 - k * 3, 5);
+      }
+    }
     // wavering reflections that glint on the pond
     for (let i = 0; i < 14; i++) {
       const x = (POND.x + Math.sin(i * 5.1) * POND.rx * 0.66) * TILE + Math.sin(time / 900 + i) * 9;
@@ -466,6 +733,93 @@ class TownScene extends Phaser.Scene {
         g.arc(x, y, 9, 0.25 * Math.PI, 0.75 * Math.PI); g.strokePath();
       }
     }
+    // raindrops ringing on the puddles
+    if (this.wet === 1) this.puddles.forEach((puddle, i) => {
+      const t = (time / 800 + i * 0.37) % 1;
+      g.lineStyle(1.5, 0xffffff, 0.7 * (1 - t));
+      g.strokeEllipse(puddle.x + Math.sin(i * 7) * 14 * puddle.scaleX, puddle.y, 4 + t * 20, 2 + t * 8);
+    });
+  }
+
+  /** Puddles fill as soon as it rains and take a couple of minutes to dry. */
+  updatePuddles(delta) {
+    const raining = ['rain', 'storm'].includes((town().resources || {}).weather);
+    this.wet = raining ? 1 : Math.max(0, this.wet - delta / 150000);
+    for (const puddle of this.puddles) puddle.setAlpha(this.season === 'winter' ? 0 : this.wet * 0.95);
+  }
+
+  driftSmoke(time, windy) {
+    for (const b of Object.values(this.buildings)) {
+      (b.smoke || []).forEach((puff, i) => {
+        const t = (time / 4600 + i / 5 + b.x / 997) % 1;
+        puff.setPosition(b.chimney.x + t * (windy ? 60 : 16) + Math.sin(t * 7 + i) * 4, b.chimney.y - t * 58)
+          .setScale(0.3 + t * 0.85).setAlpha(Math.min(1, t * 6) * (1 - t) * 0.75);
+      });
+    }
+  }
+
+  /** A roof or wall standing in front of someone turns translucent so they are not lost. */
+  fadeRooflines(delta) {
+    for (const b of Object.values(this.buildings)) {
+      if (!b.image || b.flat) continue;
+      const hiding = Object.values(this.people).some(p => Math.abs(p.x - b.x) < b.w / 2 - 6 && p.y < b.y - 14 && p.y > b.y - b.h + 24);
+      const alpha = Phaser.Math.Linear(b.image.alpha, hiding ? 0.55 : 1, Math.min(1, delta / 180));
+      b.image.setAlpha(alpha);
+      if (b.lit) b.lit.setAlpha((this.dusk || 0) * alpha);
+    }
+  }
+
+  /** Butterflies, falling leaves and passing birds, kept to whatever the camera can see. */
+  animateCritters(time, delta) {
+    const view = this.cameras.main.worldView, season = this.season;
+    const weatherNow = (town().resources || {}).weather, wet = ['rain', 'storm', 'snow'].includes(weatherNow);
+    const night = worldState.clock.hour < 6 || worldState.clock.hour >= 19;
+    if (time > (this.nextCritter || 0)) {
+      this.nextCritter = time + 350;
+      const count = kind => this.critters.filter(c => c.kind === kind).length;
+      const want = {
+        butterfly: !wet && !night && (season === 'spring' || season === 'summer') ? 9 : 0,
+        leaf: season === 'autumn' ? 26 : season === 'spring' || season === 'summer' ? 4 : 0,
+        bird: !night && weatherNow !== 'storm' ? (season === 'winter' ? 2 : 4) : 0,
+      };
+      for (const kind of Object.keys(want)) {
+        if (count(kind) >= want[kind]) continue;
+        const dir = Math.random() < 0.5 ? -1 : 1;
+        const c = {
+          kind, dir, age: 0, phase: Math.random() * 6.28, life: kind === 'bird' ? 14 : 5 + Math.random() * 6,
+          x: view.x + Math.random() * view.width, y: view.y + Math.random() * view.height,
+        };
+        if (kind === 'bird') c.x = dir > 0 ? view.x - 20 : view.right + 20;
+        if (kind === 'leaf') { // leaves drop from a canopy in view
+          const trees = this.trees.filter(t => t.visible && view.contains(t.x, t.y));
+          if (!trees.length) continue;
+          const t = Phaser.Utils.Array.GetRandom(trees);
+          c.x = t.x + (Math.random() - 0.5) * 80 * t.scaleX; c.y = t.y - (60 + Math.random() * 60) * t.scaleY; c.life = 3.5 + Math.random() * 2;
+        }
+        c.image = this.add.image(c.x, c.y, kind).setDepth(DEPTH.shade - 1);
+        const tints = kind === 'butterfly' ? [0xffd35c, 0xffffff, 0xf59bb8, 0x9fc7f2] : season === 'autumn' ? [0xd9772f, 0xb9472c, 0xe8b64a] : [0x7ab45c];
+        if (kind !== 'bird') c.image.setTint(Phaser.Utils.Array.GetRandom(tints));
+        this.critters.push(c);
+      }
+    }
+    this.critters = this.critters.filter(c => {
+      c.age += delta / 1000;
+      const dt = delta / 1000;
+      if (c.kind === 'bird') {
+        c.x += c.dir * 120 * dt; c.y += Math.sin(c.age + c.phase) * 12 * dt;
+        c.image.setScale(0.8, Math.sin(time / 110 + c.phase) * 0.6 + 0.15);
+      } else if (c.kind === 'butterfly') {
+        c.x += (Math.cos(c.age * 1.3 + c.phase) * 34 + c.dir * 8) * dt; c.y += Math.sin(c.age * 2.1 + c.phase) * 26 * dt;
+        c.image.setScale((0.2 + Math.abs(Math.sin(time / 90 + c.phase))) * 0.6, 0.6);
+      } else {
+        c.x += (Math.sin(c.age * 2.4 + c.phase) * 30 + 8) * dt; c.y += 26 * dt;
+        c.image.setAngle(Math.sin(c.age * 3 + c.phase) * 60).setScale(0.7);
+      }
+      c.image.setPosition(c.x, c.y).setAlpha(Math.min(1, c.age * 2, (c.life - c.age) * 2));
+      if (c.age < c.life) return true;
+      c.image.destroy();
+      return false;
+    });
   }
 
   // ---------- light ----------
@@ -488,16 +842,21 @@ class TownScene extends Phaser.Scene {
     this.shade.setFillStyle(color, alpha);
 
     // The sun rises in the east, so morning shadows lean west and evening ones east.
-    const sun = hour > 5.5 && hour < 19.5 && !overcast ? 1 : 0.25;
-    const lean = Phaser.Math.Clamp((hour - 12) / 6, -1, 1) * sun;
-    for (const s of this.sunShadows) {
-      const stretch = 1 + Math.abs(lean) * 0.45;
-      s.image.setDisplaySize(s.w * stretch, s.h).setX(s.x + lean * s.w * 0.24).setAlpha(0.65 + sun * 0.35);
-    }
+    const day = hour > 5.5 && hour < 19.5 && !overcast ? 1 : 0.25;
+    this.sun = {
+      lean: Phaser.Math.Clamp((hour - 12) / 6, -1, 1) * day,
+      length: { summer: 0.8, spring: 1, autumn: 1.3, winter: 1.65 }[res.season] || 1,
+      strength: 0.55 + day * 0.45,
+    };
+    for (const s of this.sunShadows) this.castShadow(s);
+    // the season's own cast over the daylight
+    const [tint, amount] = { summer: [0xffb45a, 0.06], autumn: [0xff8a3c, 0.08], winter: [0x7fa8ff, 0.09] }[res.season] || [0, 0];
+    this.warmth.setFillStyle(tint, day === 1 ? amount : 0);
     if (this.sunbeam) this.sunbeam.setAlpha(hour >= 6 && hour < 18 && !overcast ? 0.65 : 0.2);
 
     const dark = hour < 6 || hour >= 18.5 ? 1 : hour < 7.5 || hour >= 17 ? 0.6 : overcast > 0.1 ? 0.5 : 0.18;
-    for (const b of Object.values(this.buildings)) if (b.glow) b.glow.setAlpha(dark);
+    this.dusk = dark >= 0.5 ? 1 : 0;
+    for (const b of Object.values(this.buildings)) if (b.glow) b.glow.setAlpha(dark * 0.8);
     for (const lamp of this.lamps) lamp.setAlpha(dark > 0.5 ? dark : 0);
     this.drawHoliday(res.holiday_name);
     weather.set(res.weather, res.season);
@@ -701,6 +1060,7 @@ function connectWS() {
     gameScene.syncAmenities();
     gameScene.syncPeople();
     gameScene.applyLight();
+    if (!gameScene.fetchedPosts) gameScene.fetchPosts();
     updateHeader();
     updateAgentList();
 
