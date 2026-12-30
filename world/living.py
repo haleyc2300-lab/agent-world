@@ -10,7 +10,7 @@ import random
 
 from django.db import close_old_connections
 
-from world import brain, care, cognition, interiors, town
+from world import brain, care, cognition, curriculum, interiors, town
 from world.models import (
     Amenity, Book, CitizenLife, CitizenMemory, CrimeCase, Institution, SocietyCitizen, Structure,
 )
@@ -105,11 +105,14 @@ class LivingLoop:
             "fatigue": life.fatigue, "temp_pref": life.temp_pref_c,
             "loneliness": life.loneliness or 0, "illness": life.illness, "injury": life.injury,
             "mood": town.load(life.mood_json, {}), "school": life.school_enrolled,
-            "job": life.job_title,
+            "job": life.job_title or curriculum.role(life).replace("_", " "),
             "watch": citizen.pk in scene["watch"] or "Sheriff" in citizen.agent.name,
             "how_to_live": beliefs.get("how to live"),
             "memories": scene["memories"].get(citizen.pk, [])[:6],
             "read_founders": bool(town.load(life.skills_json, {}).get("founding")),
+            "reasoning": curriculum.reasoning(life), "guilt": curriculum.conscience(life)["guilt"],
+            "studied": [a for track, level in curriculum.mastery(life).items() if level >= 40
+                        for a in curriculum.TRACKS[track]["leans"]],
         }
 
     def _decide(self, citizen, scene, old, here) -> dict:
@@ -148,6 +151,12 @@ class LivingLoop:
                         skills_json=town.dump(skills),
                         action_weights_json=town.dump(cognition.plasticity_update(
                             town.load(life.action_weights_json, {}), "book")))
+        if activity == "amends":
+            curriculum.repaired(life, 20)
+            CitizenLife.objects.filter(pk=citizen.pk).update(
+                beliefs_json=life.beliefs_json,
+                action_weights_json=town.dump(cognition.plasticity_update(
+                    town.load(life.action_weights_json, {}), "repair")))
         plan = {"activity": activity, "target": target, "pose": pose, "indoors": indoors,
                 "doing": doing, "relief": relief, "left": self.rng.randint(4, 9), "there": False}
         self.plans[citizen.pk] = plan

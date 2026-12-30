@@ -25,6 +25,7 @@ ACTIVITIES = {
     "work": ((("workshop", "shop", "grocery"), ("workshop_bench", "counter")), "", True, "working"),
     "story": ((("shop",), ("table",)), "sit", True, "swapping stories"),
     "court": ((("hall_extension", "library"), ("table",)), "sit", True, "hearing a dispute out"),
+    "amends": ((("shop", "house"), ("table",)), "sit", True, "making amends"),
     "patrol": (("patrol",), "", False, "on watch"),
     "water": (("water",), "", False, "fetching clean water"),
     "drains": (("drains",), "", False, "clearing the drains"),
@@ -125,6 +126,9 @@ def score(person: dict, world: dict, relief: dict | None = None,
             out["court"] = ((0.15 + know) * light, FOUNDING_WHY["court"])
         out["story"] = (0.55 if 17 <= world.get("hour", 12) < 22 else 0.1, FOUNDING_WHY["story"])
 
+    if person.get("guilt"):
+        out["amends"] = (person["guilt"] / 100 * 1.4, "wanting to put right what they did")
+
     low = max(mood.get("grief", 0), mood.get("sadness", 0)) / 100 if (mood := person.get("mood", {})) else 0
     if low >= OVERWHELMED:
         out["withdraw"] = (2.6, "too low to face anything")
@@ -143,6 +147,11 @@ def score(person: dict, world: dict, relief: dict | None = None,
                 extra, why = tilt.get(activity, (0.0, "something they remember"))
                 tilt[activity] = (max(extra, importance / 30), why)
 
+    # What they have studied well tilts them towards using it.
+    for activity in person.get("studied", ()):
+        extra, why = tilt.get(activity, (0.0, "they have studied this"))
+        tilt[activity] = (extra + 0.15, why)
+
     wet = world.get("weather") in ("rain", "storm", "snow")
     result = {}
     for activity, (value, why) in out.items():
@@ -155,7 +164,8 @@ def score(person: dict, world: dict, relief: dict | None = None,
             value *= 1 - 0.8 * min(1.0, (relief or {}).get(activity, 0))
         if because and extra > 0:
             why = f"{why}, and {because}"
-        result[activity] = (value + rng.random() * 0.15, why)
+        # A careful reasoner is less swayed by whim.
+        result[activity] = (value + rng.random() * 0.15 * (1 - 0.6 * person.get("reasoning", 0)), why)
     return result
 
 

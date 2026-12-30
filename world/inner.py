@@ -9,6 +9,7 @@ what residents decide; it never decides for them.
 import re
 from datetime import datetime, timezone
 
+from world import curriculum
 from world.models import (
     CitizenLife, CitizenMemory, ConversationThread, GrowthEntry, SocietyCitizen,
 )
@@ -130,7 +131,8 @@ def revise(citizen_id: str, action: str, *, topic="", stance=None, confidence=No
         models[target_id] = {
             "honesty": _number(honesty, -1, 1, "honesty"),
             "motives": _clip(motives, 300, "motives"),
-            "likely_reaction": _clip(likely_reaction, 300, "likely_reaction")}
+            "likely_reaction": _clip(likely_reaction, 300, "likely_reaction"),
+            "accuracy": curriculum.reasoning(life)}
         life.mental_models_json = dump(models)
     elif action != "view":
         raise ValueError("action must be weigh_evidence, revise, grow, model or view")
@@ -189,6 +191,7 @@ def heartbeat(citizen_id: str, *, focus_goal="", next_wakeup_at="", thread_id=No
             "next_wakeup_at": life.next_wakeup_at, "conversation_threads": threads_of(citizen_id),
             "beliefs_json": load(life.beliefs_json, {}),
             "voice_profile_json": load(life.voice_profile_json, {}),
+            "education": curriculum.education(life),
             "memories": recall(citizen_id, topic or life.focus_goal)}
 
 

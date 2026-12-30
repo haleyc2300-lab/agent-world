@@ -7,6 +7,7 @@ Nothing here is ever sexual, and a child is never fined, charged or named.
 from world.models import (
     CrimeCase, GrowthEntry, Marriage, RestitutionEntry,
 )
+from world import curriculum
 from world.inner import add_memory
 from world.town import MINOR_STAGES, clamp, dump, feel, heartbreak, is_pet, load
 
@@ -120,6 +121,8 @@ def mischief(town, rng, citizens, lives, names, notes):
         done += 1
         deed, remedy, mended = rng.choice(MISCHIEF)
         add_memory(c.pk, f"I {deed}. Afterwards I {mended}.", 5, tick=town.tick_id)
+        curriculum.harmed(life, deed)
+        curriculum.repaired(life, 15)
         GrowthEntry.objects.create(
             citizen_id=c.pk, tick_id=town.tick_id, domain="habit", old_state="testing a limit",
             new_state=f"put it right: {remedy}", trigger_event=deed, reason=mended)
@@ -142,6 +145,7 @@ def fights(town, rng, citizens, lives, names, notes) -> list[tuple[str, str, int
         for c in (a, b):
             lives[c.pk].health = clamp(lives[c.pk].health - 6)
             feel(lives[c.pk], "anger", 20)
+            curriculum.harmed(lives[c.pk], "came to blows with a neighbour")
             add_memory(c.pk, f"I came to blows with {names[(b if c is a else a).pk]}.", 7,
                        tick=town.tick_id)
         lives[hurt.pk].injury = "bruised ribs"

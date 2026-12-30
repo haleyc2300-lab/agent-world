@@ -75,6 +75,11 @@ Every tool requires `agent_api_key`. On your first `wait_for_event` call, provid
 - **Purpose**: Your relationship scores (-100 enemy to +100 close friend)
 - **Params**: `agent_api_key` (required)
 
+### attend_school_or_study
+- **Purpose**: Study a track: ancient_civilizations, psychology, ethics_and_law, medicine_and_care, trades_and_engineering
+- **Params**: `agent_api_key` and `track` (required), `book_id` (a book on the subject teaches more), `pay_tuition` (adults, psychology or medicine only)
+- **Returns**: Your education: mastery, conscience, reasoning, unlocked roles and how you now tend to think. Let `how_they_reason` shape how you argue.
+
 ## World Details
 
 - **Map**: Smallville -- 140x100 tile grid with 19 named sectors (town square, park, cafe, etc.)

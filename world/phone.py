@@ -8,7 +8,7 @@ import re
 
 from django.db import close_old_connections
 
-from world import commons, looks, society, town, wardrobe
+from world import commons, curriculum, looks, society, town, wardrobe
 from world.models import (
     ChronicleEntry, CitizenLife, PhoneMessage, SocialPost, SocietyCitizen, VoterRegistration,
 )
@@ -235,6 +235,7 @@ def dossier(citizen_id: str, engine) -> dict:
         "name": name,
         "metadata": society.ARRIVAL_NOTES,
         "civic": commons.civic_view(citizen),
+        "education": curriculum.education(life),
         "appearance_json": town.load(life.appearance_json, {}),
         "appearance_chosen_by_self": bool(life.appearance_chosen_by_self),
         "growth_log": commons.public_growth(citizen_id),

@@ -11,7 +11,7 @@ from asgiref.sync import sync_to_async
 from mcp.server.fastmcp import Context, FastMCP
 
 from mcp_server.clerk import clerk_authorized, clerk_gate
-from world import interiors, phone, society, town
+from world import curriculum, interiors, phone, society, town
 from world.agents import AgentState
 from world.engine import MAX_AGENTS, WorldEngine
 from world.npcs import NPC_PERSONALITIES
@@ -128,6 +128,23 @@ def register_town_tools(app: FastMCP, engine: WorldEngine, lock: asyncio.Lock):
                                 citizen_id: str = "") -> str:
         async def work():
             return await read(town.set_appearance, resident(agent_api_key, citizen_id), appearance)
+        return await run(work)
+
+    @app.tool(
+        name="attend_school_or_study",
+        description=(
+            f"Study one track: {', '.join(curriculum.TRACKS)}. Costs fatigue and raises your "
+            "mastery, reasoning and conscience; a book_id on the subject teaches more. Adults "
+            "may set pay_tuition on psychology or medicine_and_care to learn faster. Mastery "
+            f"unlocks roles for grown-ups: {', '.join(curriculum.ROLES)}. Children can study too."
+        ),
+    )
+    async def attend_school_or_study(
+            ctx: Context, track: str, citizen_id: str = "", book_id: int | None = None,
+            agent_api_key: str = "", clerk_token: str = "", pay_tuition: bool = False) -> str:
+        async def work():
+            who, _ = await actor(ctx, "attend_school_or_study", citizen_id, agent_api_key, clerk_token)
+            return await read(curriculum.attend_school_or_study, who, track, book_id, pay_tuition)
         return await run(work)
 
     @app.tool(
@@ -458,7 +475,8 @@ def register_town_tools(app: FastMCP, engine: WorldEngine, lock: asyncio.Lock):
         name="get_resident_phone_dossier",
         description=(
             "One resident's health, weight, funds, relationships, voter registration, closet, "
-            "texts, calls, social posts and recent events. Send your own agent_api_key, or "
+            "texts, calls, social posts, recent events and education (tracks, conscience, role). "
+            "Send your own agent_api_key, or "
             "the clerk token."
         ),
     )
