@@ -509,6 +509,11 @@ def update_life(citizen_id: str, action: str, *, job_title="", shift_zone="",
 
     if action == "set_job":
         require_adult(citizen, life)
+        from world import curriculum
+        wanted = curriculum.role_name(job_title)
+        if wanted in curriculum.ROLES and not curriculum.meets(life, wanted):
+            needs = ", ".join(f"{t} {n}" for t, n in curriculum.ROLES[wanted][0].items())
+            raise ValueError(f"{wanted} needs study first: {needs}")
         life.job_title = _clip(job_title, 100, "job_title")
         life.shift_zone = _known_zone(shift_zone, zones) if shift_zone else ""
     elif action == "exercise":

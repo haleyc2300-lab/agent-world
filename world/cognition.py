@@ -12,7 +12,7 @@ from world import brain
 
 SURVIVAL = ("eat", "sleep", "warm", "clinic", "wash", "shelter", "withdraw")
 SOCIAL = ("socialise", "comfort", "school", "work", "patrol", "court", "story", "mend",
-          "water", "drains", "tend")
+          "water", "drains", "tend", "amends")
 # Anything else is curiosity and projects.
 URGENT, PRESSING = 1.0, 0.5
 LOW, HIGH, RATE = 0.5, 1.6, 0.08
@@ -25,6 +25,11 @@ LESSONS = {
     "conflict": {"socialise": -1.0, "comfort": 0.5, "court": 0.3},
     "repair": {"mend": 1.0},
     "book": {"read": 1.0},
+    "study_ancient_civilizations": {"read": 0.5, "water": 0.5, "drains": 0.5},
+    "study_psychology": {"read": 0.5, "comfort": 0.5, "socialise": 0.3},
+    "study_ethics_and_law": {"read": 0.5, "court": 0.5, "amends": 0.5},
+    "study_medicine_and_care": {"read": 0.5, "wash": 0.5},
+    "study_trades_and_engineering": {"read": 0.5, "mend": 0.5, "work": 0.5},
 }
 
 
@@ -38,10 +43,10 @@ def observe_environment(person: dict, world: dict) -> dict:
     }
 
 
-def temperature(mood: dict) -> float:
-    """Calm people pick the best option; stressed or upset ones are less predictable."""
+def temperature(mood: dict, reasoning: float = 0.0) -> float:
+    """Calm and well-read people pick the best option; upset ones are less predictable."""
     upset = (mood.get("stress", 0) + max(mood.get("anger", 0), mood.get("fear", 0))) / 200
-    return 0.1 * (1 + 2 * upset)
+    return 0.1 * (1 + 2 * upset) * (1 - 0.5 * reasoning)
 
 
 def softmax(scores: dict[str, float], heat: float, rng: random.Random) -> str:
@@ -50,7 +55,8 @@ def softmax(scores: dict[str, float], heat: float, rng: random.Random) -> str:
     return rng.choices(list(scores), weights=odds)[0]
 
 
-def hierarchical_decision(scored: dict, mood: dict, rng: random.Random) -> tuple[str, str]:
+def hierarchical_decision(scored: dict, mood: dict, rng: random.Random,
+                          reasoning: float = 0.0) -> tuple[str, str]:
     """Urgent survival first, then duties and people, then curiosity."""
     survival = {a: s for a, (s, _) in scored.items() if a in SURVIVAL and s >= URGENT}
     social = {a: s for a, (s, _) in scored.items() if a in SOCIAL and s >= PRESSING}
@@ -58,7 +64,7 @@ def hierarchical_decision(scored: dict, mood: dict, rng: random.Random) -> tuple
     # A mild need still competes with idle hours, it just does not override duty.
     rest.update({a: s for a, (s, _) in scored.items() if a in SURVIVAL and s < URGENT})
     tier = survival or social or rest
-    activity = softmax(tier, temperature(mood), rng)
+    activity = softmax(tier, temperature(mood, reasoning), rng)
     return activity, scored[activity][1]
 
 
@@ -72,7 +78,7 @@ def decide(person: dict, world: dict, weights: dict, relief=None,
             scored[activity] = (value * weights.get(activity, 1.0), why)
     if "rogue" in observed["threats"] and "stroll" in scored:
         scored["stroll"] = (scored["stroll"][0] * 0.5, scored["stroll"][1])
-    return hierarchical_decision(scored, person.get("mood", {}), rng)
+    return hierarchical_decision(scored, person.get("mood", {}), rng, person.get("reasoning", 0.0))
 
 
 def plasticity_update(weights: dict, outcome: str, rate: float = RATE) -> dict:

@@ -17,7 +17,15 @@ from world.safe_json import safe_dumps
 from mcp_server import clerk
 from mcp_server.story_tools import register_story_tools
 from mcp_server.town_tools import register_town_tools
-from world import analytics, backup, inner, society, town, town_tick
+from world import analytics, backup, curriculum, inner, society, town, town_tick
+
+
+def _education(agent_id: str) -> dict:
+    """What this resident has studied, or nothing for someone outside the society."""
+    try:
+        return curriculum.education_of(agent_id)
+    except ValueError:
+        return {}
 
 
 def register_tools(app: FastMCP):
@@ -121,6 +129,7 @@ def register_tools(app: FastMCP):
         engine.agents.mark_active(agent.id)
         context = engine.get_agent_context(agent.id)
         context["relevant_memories"] = await sync_to_async(inner.recall)(agent.id, topic)
+        context["education"] = await sync_to_async(_education)(agent.id)
         return safe_dumps({"result": context, "instructions": INSTRUCTIONS})
 
     @app.tool(

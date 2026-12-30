@@ -4,6 +4,7 @@ and rules, and the clerk can do either. Nobody judges their own case.
 
 Everything here is synchronous; call it through sync_to_async.
 """
+from world import curriculum
 from world.models import CitizenLife, CrimeCase, Institution, RestitutionEntry
 from world.town import (
     MINOR_STAGES, _clip, citizen_by_id, current_tick, dump, load, name_of, require_person, writes,
@@ -65,7 +66,8 @@ def crime(citizen_id: str | None, action: str, *, case_id=None, kind="", accused
         if payer.personal_funds < case.penalty:
             raise ValueError("Not enough funds yet; nothing is lost by waiting")
         payer.personal_funds -= case.penalty
-        payer.save(update_fields=["personal_funds"])
+        curriculum.repaired(payer, 60)
+        payer.save(update_fields=["personal_funds", "beliefs_json"])
         payee = CitizenLife.objects.filter(citizen_id=case.reporter_id).first()
         if payee:
             payee.personal_funds += case.penalty
@@ -103,6 +105,9 @@ def crime(citizen_id: str | None, action: str, *, case_id=None, kind="", accused
                 penalty = 0  # an outsider cannot pay, and a child is never fined
             case.status, case.penalty = "resolved", penalty
             case.restitution_status = "owed" if penalty else "none"
+            if life and case.kind != "assault":  # a fight already weighed on them when it happened
+                curriculum.harmed(life, f"a {case.kind} case was proven against me")
+                life.save(update_fields=["beliefs_json"])
     if notes:
         case.evidence_notes = f"{case.evidence_notes}\n{notes}"[-4000:]
     case.save()

@@ -13,7 +13,7 @@ from world.models import (
     Book, ChronicleEntry, CitizenLife, Household, Institution, Marriage, ShopItem,
     SocietyCitizen, Structure, TownEvent, Wildlife,
 )
-from world import care, cognition, survival
+from world import care, cognition, curriculum, survival
 from world.ripples import ripples
 from world.town import (
     EMOTIONS, MINOR_STAGES, age_years, clamp, dump, enforce_eligibility, feel, is_pet, life_of,
@@ -299,13 +299,18 @@ def _age(life, tick, pet, name, notes):
 
 
 def _work(town, life, pet):
-    if pet or not life.job_title or life.age_stage in MINOR_STAGES or life.illness:
+    if pet or life.age_stage in MINOR_STAGES or life.illness:
         return
-    wage = min(5, town.treasury)
+    role = curriculum.role(life)
+    if not (life.job_title or role):
+        return
+    wage = min(5 + curriculum.pay_bonus(life), town.treasury)
     town.treasury -= wage
     life.personal_funds += wage
     town.materials += 2
     town.food += 2
+    if role:
+        feel(life, "pride", 10)
 
 
 def _dies(rng, life, tick) -> bool:
